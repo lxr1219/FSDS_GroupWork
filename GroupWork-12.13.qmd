@@ -1,7 +1,7 @@
 ---
 date: last-modified
 bibliography: bio.bib
-#csl: harvard-cite-them-right.csl
+csl: harvard-cite-them-right.csl
 title: "Airbnb in London: Market Structure and Policy Assessment"
 execute:
   echo: false
@@ -12,15 +12,13 @@ format:
     code-link: true
     toc: true
     toc-title: On this page
-    toc-depth: 2
-    toc_float:
-      collapsed: false
-      smooth_scroll: true
+    toc-depth: 3
   pdf:
     include-in-header:
       text: |
         \addtokomafont{disposition}{\rmfamily}
         \usepackage{placeins}
+        \usepackage{float}
     mainfont: Spectral
     sansfont: "Roboto Flex"
     monofont: "Liberation Mono"
@@ -52,13 +50,20 @@ jupyter:
 
 We, [vitality], pledge our honour that the work presented in this assessment is our own. Where information has been derived from other sources, we confirm that this has been indicated in the work. Where a Large Language Model such as ChatGPT has been used we confirm that we have made its contribution to the final submission clear.
 
-Date:2026.12.10
+Date: 2026.12.10
 
 Student Numbers: 26051619 26212850 26148288 26171003 26143653
 
 {{< pagebreak >}}
 
 # Briefing
+
+**Key messages for the Mayor**
+
+- **Not out of control citywide, but locally concentrated.** Listings nearly tripled since 2016, yet London's share of heavily let entire homes is the second-lowest of eight cities.
+- **Multi-home hosts dominate:** about 5,200 accounts hold 53% of entire-home listings.
+- **The proposal would reach about 18,100 active listings** (0.47% of homes) but miss 29% of the most frequently let.
+- **Recommendation:** support registration now; delay the surcharge until its tax base and data safeguards are settled.
 
 ### 1. Is Airbnb 'out of control' in London?
 
@@ -437,7 +442,7 @@ The September 2026 dataset contains 91,954 Airbnb listing advertisements across 
 @fig-q1-history compares selected snapshots, collected in different months, rather than a continuous annual series.
 
 ```{python}
-#| fig-pos: htbp
+#| fig-pos: H
 #| label: fig-q1-history
 #| fig-cap: "London Airbnb listings and entire-home share across four selected snapshots. Source: course Inside Airbnb files. Lines connect observations from different seasons."
 fig,axes = plt.subplots(1,2,figsize=(7.2,3.6))
@@ -449,7 +454,7 @@ for ax,(column,ylabel,title,percentage) in zip(axes,configs):
         label=f"{row[column]:.2f}%" if percentage else f"{row[column]:,.0f}"
         ax.annotate(label,(row["Observation date"],row[column]),xytext=((12,-14) if int(row["Year"])==2026 else (-10,10) if int(row["Year"])==2024 else (0,9)),textcoords="offset points",ha="center",fontsize=9)
     ax.set_xticks(trends["Observation date"])
-    ax.xaxis.set_major_formatter(mdates.DateFormatter("%b %Y"))
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%b\n%Y"))
     ax.set(title=title,xlabel="Observed snapshot month",ylabel=ylabel,
            ylim=(0,100 if percentage else trends[column].max()*1.23))
     ax.margins(x=0.12)
@@ -529,8 +534,10 @@ map_data = borough_boundaries.merge(statistics.drop(columns="boundary_name"), on
 assert len(map_data) == 33 and map_data["total_listings"].notna().all()
 statistics.drop(columns="name_key").to_csv(TABLE_DIR / "borough_metrics_with_dwelling_stock.csv", index=False)
 ```
+The three maps show that Airbnb activity is unevenly distributed across London. Central boroughs stand out in the number of advertisements, while the entire-home share shows that boroughs also differ in the type of accommodation advertised. Comparing entire-home listings per 1,000 dwellings accounts for differences in borough housing stock and highlights where these advertisements are most concentrated relative to local housing supply. This suggests that any housing pressure associated with short-term letting may be more localised than a London-wide total implies. However, an advertisement is not necessarily a distinct dwelling removed from long-term use, so the maps cannot establish housing loss. The map inputs are MHCLG dwelling estimates and GLA boundaries [@mhclg2026dwellingstock; @gla_borough_boundaries].
+
 ```{python}
-#| fig-pos: htbp
+#| fig-pos: H
 #| label: fig-q1-spatial
 #| fig-cap: "Borough scale, composition and entire-home advertisements per 1,000 dwellings. Sources: course Inside Airbnb, MHCLG stock at 31 March 2025 and GLA boundaries. Contains OS data: Crown copyright and database right, OGL v3.0."
 map_specs = [
@@ -586,8 +593,6 @@ fig.subplots_adjust(left=0.025, right=0.98, bottom=0.17, top=0.90, wspace=0.22)
 save_figure(fig, "09_spatial_triptych.png")
 plt.show()
 ```
-The three maps show that Airbnb activity is unevenly distributed across London. Central boroughs stand out in the number of advertisements, while the entire-home share shows that boroughs also differ in the type of accommodation advertised. Comparing entire-home listings per 1,000 dwellings accounts for differences in borough housing stock and highlights where these advertisements are most concentrated relative to local housing supply. This suggests that any housing pressure associated with short-term letting may be more localised than a London-wide total implies. However, an advertisement is not necessarily a distinct dwelling removed from long-term use, so the maps cannot establish housing loss. The map inputs are MHCLG dwelling estimates and GLA boundaries [@mhclg2026dwellingstock; @gla_borough_boundaries].
-
 ```{python}
 #| include: false
 del listings, entire_homes
@@ -812,9 +817,9 @@ fig.tight_layout(rect=(0,0.08,1,1))
 save_figure(fig,"13_minimum_stay_activity_sensitivity.png")
 plt.show()
 ```
-As a check on whether London's activity is unusual, we compare eight supplied city-labelled datasets [@insideairbnb_cities2026]. After excluding records explicitly marked “previous scrape”, an estimated 26.94% of London's entire-home advertisements exceed 90 nights of annual occupancy, the second-lowest share in this selected group. This comparison does not show whether individual listings breached local rules: the cities have different boundaries, minimum-stay patterns and regulations, while occupancy is estimated rather than observed.
+As a check on whether London's activity is unusual, we compare eight supplied city-labelled datasets [@insideairbnb_cities2026]. After excluding listings carried over from earlier data collections (marked “previous scrape”), an estimated 26.94% of London's entire-home advertisements exceed the 90-night annual limit on short lets of entire homes [@gla_shortlets], the second-lowest share in this selected group. This comparison does not show whether individual listings breached local rules: the cities have different boundaries, minimum-stay patterns and regulations, while occupancy is estimated rather than observed.
 
-The comparison below uses two pairs of administrative areas. Inner London and Lisbon municipality form the main comparison; Greater London and the 16-municipality Lisbon district test how the result changes with the boundary chosen. Housing stock for all four areas is measured in 2021, using MHCLG and the actual INE BGRI2021 census service [@mhclg2026dwellingstock; @ine_bgri2021].
+The comparison below uses two pairs of administrative areas. Inner London and Lisbon municipality form the main comparison; Greater London and the 16-municipality Lisbon district test how the result changes with the boundary chosen. Housing stock for all four areas is measured in 2021, using MHCLG and the INE BGRI2021 census [@mhclg2026dwellingstock; @ine_bgri2021].
 
 ```{python}
 #| include: false
@@ -831,8 +836,6 @@ assert len(inner_names) == 14
 london_2021_stock = float(pd.to_numeric(stock_table.loc[stock_table["New ONS code"].eq("E12000007"),stock_2021_column]).iloc[0])
 inner_2021_stock = float(pd.to_numeric(inner_stock_rows[stock_2021_column]).sum())
 assert london_2021_stock == 3715732 and inner_2021_stock == 1592939
-
-import requests
 
 ine_base = "https://gisserver.ine.pt/arcgis/rest/services/BGRI2021/BGRI/FeatureServer"
 
@@ -902,7 +905,7 @@ matched_comparison.to_csv(TABLE_DIR / "london_lisbon_boundary_comparison.csv",in
 
 # Use identical indicator scales for the primary and boundary-sensitivity comparisons.
 def plot_boundary_pair(names,title,filename):
-    fig,axes = plt.subplots(3,1,figsize=(7.2,4.8))
+    fig,axes = plt.subplots(3,1,figsize=(7.2,4.0))
     colors=["#237AA5","#D67D2D"]
     labels=["Inner London" if name=="Inner London" else "Greater London" if name=="Greater London"
             else "Lisbon city" if name=="Lisbon municipality" else "Lisbon district" for name in names]
@@ -931,20 +934,20 @@ def plot_boundary_pair(names,title,filename):
     plt.show()
 ```
 ```{python}
-#| fig-pos: htbp
+#| fig-pos: H
 #| label: fig-q1-primary
 #| fig-cap: "Primary comparison: Inner London and Lisbon municipality, using 2021 dwelling stock. Grey: all records; blue/orange: previous-scrape records excluded. Sources: MHCLG and INE BGRI2021."
 plot_boundary_pair(["Inner London","Lisbon municipality"],
                    "3 | Primary comparison: Inner London and Lisbon city","14_primary_inner_london_lisbon_city")
 ```
 ```{python}
-#| fig-pos: htbp
+#| fig-pos: H
 #| label: fig-q1-boundary
 #| fig-cap: "Boundary sensitivity: Greater London and the 16-municipality Lisbon district. Grey: all records; blue/orange: previous-scrape records excluded. Housing stock: 2021, MHCLG and INE BGRI2021."
 plot_boundary_pair(["Greater London","Lisbon district (16 municipalities)"],
                    "4 | Regional sensitivity: Greater London and Lisbon district","15_supplement_greater_london_lisbon_district")
 ```
-The comparison depends on the geographic boundary and on which listing records are included. Inner London has fewer entire-home advertisements per 1,000 dwellings than Lisbon municipality (29.34 versus 40.29). After excluding records marked “previous scrape”, the short-stay and estimated >90-night measure is also lower in Inner London (5.44 versus 17.68 per 1,000 dwellings). At the wider regional scale, the ordering of overall listing intensity is less consistent and changes with record treatment. London therefore cannot be described as uniformly less exposed across every measure and boundary. These are advertisements and modelled occupancy estimates, not verified housing loss or breaches of local rules.
+The comparison depends on the geographic boundary and on which listing records are included. Inner London has fewer entire-home advertisements per 1,000 dwellings than Lisbon municipality (29.34 versus 40.29). After excluding carried-over listings, the short-stay and estimated >90-night measure is also lower in Inner London (5.44 versus 17.68 per 1,000 dwellings). At the wider regional scale, the ordering of overall listing intensity is less consistent and changes with record treatment. London therefore cannot be described as uniformly less exposed across every measure and boundary. These are advertisements and modelled occupancy estimates, not verified housing loss or breaches of local rules.
 
 ```{python}
 #| include: false
@@ -986,7 +989,7 @@ checks = pd.Series({
 assert checks.all()
 checks.to_csv(TABLE_DIR / "validation_checks.csv")
 ```
-Overall, **the evidence does not establish citywide loss of control**. London's estimated high-frequency share is comparatively low, but density changes with geography and record treatment. Other comparator cities may themselves face housing pressures: performing better than Lisbon cannot establish an acceptable or harmless level for London. Removing previous-scrape records also leaves unknown source status, not a verified current market. Our judgement therefore challenges a blanket diagnosis while retaining the case for local scrutiny; no universal legal or safe-capacity threshold is inferred.
+Overall, **the evidence does not establish citywide loss of control**. 'Out of control' is a political judgement: advert growth is real, but lost homes and rule-breaking cannot be shown with these data. London's estimated high-frequency share is comparatively low, but density changes with geography and record treatment. Other comparator cities may themselves face housing pressures: performing better than Lisbon cannot establish an acceptable or harmless level for London. Removing carried-over listings also does not guarantee that the remaining adverts are live. Our judgement therefore challenges a blanket diagnosis while retaining the case for local scrutiny; no universal legal or safe-capacity threshold is inferred.
 
 \FloatBarrier
 
@@ -1080,7 +1083,7 @@ assert int(scenario_b["Entire-home listings managed"]) == 32180
 ```
 
 ```{python}
-#| fig-pos: htbp
+#| fig-pos: H
 #| label: fig-q2-scenarios
 #| fig-cap: "Sensitivity to professional-host definitions across three scenarios. Source: September 2026 London Airbnb listings; authors' calculations."
 #| echo: false
@@ -1145,7 +1148,7 @@ plt.show()
 
 
 ```{python}
-#| fig-pos: htbp
+#| fig-pos: H
 #| label: fig-q2-portfolios
 #| fig-cap: "Distribution of host accounts and Airbnb listing shares by portfolio size. Source: September 2026 London Airbnb listings; authors' calculations."
 #| echo: false
@@ -1234,7 +1237,7 @@ plt.show()
 
 Under Scenario B, 5,161 potentially professional host accounts manage 32,180 entire-home listings, accounting for 52.7% of London’s entire-home Airbnb listings. This definition focuses on accounts managing multiple entire-home listings and excludes those that qualify solely through private-room listings.
 
-The definition has a practical trade-off: A can include several room advertisements within one dwelling, while C excludes accounts with exactly two entire-home advertisements. B is the residential-focused working proxy, not a count of verified landlords or distinct properties. Q3 tests its coverage rather than assuming it captures every relevant operator.
+The definition has a practical trade-off: A can include several room advertisements within one dwelling, while C excludes accounts with exactly two entire-home advertisements. B is the residential-focused working proxy, not a count of verified landlords or distinct properties. 'Professional landlord' is also a political label: accounts may be management companies, so the data describe operators, not owners. Q3 tests its coverage rather than assuming it captures every relevant operator.
 
 
  
@@ -1382,8 +1385,14 @@ assert primary["Listings"].tolist() == [35595, 32180, 25967, 18117, 7749]
 funnel.to_csv(TABLE_DIR / "funnel_all_groups.csv", index=False)
 ```
 
+We treat a listing as active if reviewed in the past 12 months, covering a seasonal cycle. Occupancy is estimated from reviews using assumed review rates and stay lengths over a rolling year, so it cannot test compliance with the 90-night rule [@insideairbnb_assumptions; @wang2024measurement; @gla_shortlets].
+
+Under Scenario B, 35,595 listings potentially fall within the registration scope, including 32,180 entire homes. As @fig-q3-funnel shows, excluding carried-over listings and requiring at least one review in the preceding 12 months produces a core estimate of **18,117 listings**, equivalent to 0.47% of London's dwelling stock. Alternative host definitions yield 15,737–18,874 listings.
+
+Within the core sample, 7,749 listings exceed 90 estimated booked nights. These figures count advertisements, not verified properties or tax liabilities.
+
 ```{python}
-#| fig-pos: htbp
+#| fig-pos: H
 #| label: fig-q3-funnel
 #| fig-cap: "Cumulative screening of potentially affected Airbnb listings under Scenario B. Error bars show the range across Scenarios C and A. Source: September 2026 London Airbnb listings; authors' calculations."
 #| echo: false
@@ -1439,12 +1448,6 @@ fig.tight_layout()
 save_figure(fig, "q3_screening_funnel.png")
 plt.show()
 ```
-
-The core activity proxy requires at least one review over 12 months to cover a seasonal cycle. Unreviewed stays may be missed, while reviewed advertisements may later cease operating. The supplied occupancy model uses assumed review rates and stay lengths; its rolling-year estimate is not a calendar-year compliance test [@insideairbnb_assumptions; @wang2024measurement].
-
-Under Scenario B, 35,595 listings potentially fall within the registration scope, including 32,180 entire homes. As @fig-q3-funnel shows, excluding previous-scrape records and requiring at least one review in the preceding 12 months produces a core estimate of **18,117 listings**, equivalent to 0.47% of London's dwelling stock. Alternative host definitions yield 15,737–18,874 listings.
-
-Within the core sample, 7,749 listings exceed 90 estimated booked nights. Reviews provide imperfect evidence of activity, while rolling-year occupancy estimates cannot establish calendar-year legal compliance. These figures represent advertisements rather than verified properties or tax liabilities.
 
 ```{python}
 #| include: false
@@ -1646,7 +1649,7 @@ assert int(city_context.loc["Lisbon", "Active professional entire homes"]) == 76
 ```
 
 ```{python}
-#| fig-pos: htbp
+#| fig-pos: H
 #| label: fig-q3-coverage
 #| fig-cap: "Coverage of recently reviewed entire-home listings under Scenario B. Source: September 2026 London Airbnb listings; authors' calculations."
 #| echo: false
@@ -1713,13 +1716,17 @@ These rankings answer different questions. Q1's low estimated >90-night share de
 
 **For the city.** A register could link advertisements to identifiable properties and operators, improving the information available for checks. Verification and administration would require resources. Existing business-rates arrangements complicate a Council Tax surcharge: Q3's 37.3% platform-screen overlap cannot identify its tax base or expected revenue [@govuk_businessrates]. These are implementation questions to resolve before promising financial or housing gains.
 
-**Recommendation.** The Mayor can contest a blanket citywide diagnosis while supporting proportionate registration. Q3 gives two specific design issues: B leaves 29.2% of screened higher-frequency advertisements outside its scope, and platform data do not establish tax status. Eligibility and property identification should therefore be clarified before adopting the surcharge. High local advertisement intensity can guide initial checks, without being treated as proof of wrongdoing.
+**Who gains and who loses.** Renters in high-intensity central boroughs gain most if homes return to long-term letting; multi-home operators bear most costs but could split accounts to avoid a portfolio threshold; occasional hosts face paperwork for little public gain. Short-term letting can add to pressure in gentrifying areas [@wachsmuth2018airbnb], so who benefits matters as much as how much.
+
+**Data justice.** A register holds personal data: collect only what enforcement needs, restrict sharing, publish aggregates, and verify flagged listings before acting.
+
+**Recommendation.** The Mayor can contest a blanket citywide diagnosis while supporting proportionate registration. Q3 gives two specific design issues: B leaves 29.2% of screened higher-frequency advertisements outside its scope, and platform data do not establish tax status. Eligibility, property identification and data protection should therefore be settled before adopting the surcharge, aligned with the planned national register [@dcms2024registration]. High local advertisement intensity can guide initial checks, without being treated as proof of wrongdoing.
 
 \FloatBarrier
 
 ### 5. Can the story be reframed as a positive one about social mobility or housing opportunity?
 
-The debate can be reframed around fair access to housing and economic opportunity rather than opposition to Airbnb itself.
+The debate can be reframed around fair access to housing and economic opportunity rather than opposition to Airbnb itself. Housing costs already drive inequality in London [@travers2016housing]. But whose mobility counts is political: hosting income benefits owners, while renters bear the cost.
 
 The evidence supports distinguishing occasional letting from multi-home operations and identifying local concentrations. It does not show that restricting either category would improve employment, education or household mobility. Occasional letting may provide income, but the dataset cannot identify which households rely on it.
 
@@ -1728,5 +1735,12 @@ Registration could help establish who operates which properties before broader r
 However, listing data cannot establish hosts' socioeconomic backgrounds, household income or causal effects on social mobility. Verified property and tax records, neighbourhood monitoring and evidence on household outcomes are needed before claiming that intervention has restored homes or improved mobility. The positive narrative is therefore a policy ambition rather than a demonstrated outcome.
 
 \FloatBarrier
+
+### How confident are we?
+
+- **High:** listing growth and its concentration by borough and host (direct counts).
+- **Medium:** London's ranking against other cities, which depends on boundaries and data cleaning.
+- **Low:** occupancy, 90-night breaches, tax status, housing returned and social mobility.
+- **Next steps:** link listings to business-rates and Council Tax records and track the same homes over time.
 
 ## References
