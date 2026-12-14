@@ -1,0 +1,1735 @@
+---
+date: last-modified
+bibliography: "https://raw.githubusercontent.com/lxr1219/FSDS_GroupWork/50dbec854255981f86d95b6892b044c0f8aa8ca3/bio.bib"
+csl: "https://raw.githubusercontent.com/lxr1219/FSDS_GroupWork/50dbec854255981f86d95b6892b044c0f8aa8ca3/harvard-cite-them-right.csl"
+title: "Airbnb in London: Market Structure and Policy Assessment"
+execute:
+  echo: false
+  freeze: false
+format:
+  html:
+    code-copy: true
+    code-link: true
+    toc: true
+    toc-title: On this page
+    toc-depth: 3
+  pdf:
+    include-in-header:
+      text: |
+        \addtokomafont{disposition}{\rmfamily}
+        \usepackage{placeins}
+        \usepackage{float}
+    mainfont: Spectral
+    sansfont: "Roboto Flex"
+    monofont: "Liberation Mono"
+    papersize: a4
+    geometry:
+      - top=25mm
+      - left=25mm
+      - right=25mm
+      - bottom=25mm
+      - heightrounded
+    toc: false
+    number-sections: false
+    colorlinks: true
+    highlight-style: github
+jupyter:
+  jupytext:
+    text_representation:
+      extension: .qmd
+      format_name: quarto
+      format_version: '1.0'
+      jupytext_version: 1.15.2
+  kernelspec:
+    display_name: Python 3 (ipykernel)
+    language: python
+    name: python3
+---
+
+## Declaration of Authorship {.unnumbered .unlisted}
+
+We, vitality, pledge our honour that the work presented in this assessment is our own. Where information has been derived from other sources, we confirm that this has been indicated in the work. Where a Large Language Model such as ChatGPT has been used we confirm that we have made its contribution to the final submission clear.
+
+Date: 2026.12.10
+
+Student Numbers: 26051619 26212850 26148288 26171003 26143653
+
+{{< pagebreak >}}
+
+# Briefing
+
+**Key messages for the Mayor**
+
+- **Citywide loss of control is not established; local concentrations remain.** London's estimated >90-night share is second-lowest in the selected eight-city sample.
+- **Scenario B identifies 5,161 accounts** managing 52.7% of entire-home advertisements.
+- **Potential registration scope: 35,595 advertisements.** A narrower recent-activity screen retains 18,117, or 4.7 advertisements per 1,000 dwellings; B excludes 29.2% of screened higher-frequency advertisements.
+- **Recommendation:** support proportionate registration; assess tax coverage before adopting a surcharge.
+
+### 1. Is Airbnb 'out of control' in London?
+
+```{python}
+#| include: false
+from pathlib import Path
+import os, sys, json, hashlib, gzip, time, math
+from datetime import datetime, timezone
+from urllib.request import Request, urlopen
+from urllib.parse import urlencode
+PROJECT_DIR = Path.cwd()
+ASSET_ROOT = PROJECT_DIR / "Group_Work_assets"
+DATA_DIR = ASSET_ROOT / "data"
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+matplotlib_cache = ASSET_ROOT / "matplotlib_cache"
+matplotlib_cache.mkdir(parents=True, exist_ok=True)
+os.environ["MPLCONFIGDIR"] = str(matplotlib_cache)
+import pandas as pd
+import numpy as np
+import matplotlib
+import matplotlib.pyplot as plt
+import matplotlib.dates as mdates
+import pyproj
+os.environ["PROJ_DATA"] = pyproj.datadir.get_data_dir()
+os.environ["PROJ_LIB"] = pyproj.datadir.get_data_dir()
+import geopandas as gpd
+from IPython.display import Markdown, display
+plt.rcParams.update({"figure.dpi":110, "savefig.dpi":220, "font.family":"DejaVu Sans",
+    "font.size":10, "axes.titlesize":11, "axes.titleweight":"normal", "axes.labelsize":10,
+    "axes.spines.top":False, "axes.spines.right":False, "xtick.labelsize":9, "ytick.labelsize":9})
+PRIMARY_SCENARIO = "B"
+NIGHTS_LIMIT, BUSINESS_RATES_AVAILABLE, BUSINESS_RATES_LET, MID_TERM_MIN_NIGHTS = 90, 140, 70, 30
+
+def sha256_stream(file_obj):
+    digest = hashlib.sha256()
+    for chunk in iter(lambda: file_obj.read(1024 * 1024), b""):
+        digest.update(chunk)
+    return digest.hexdigest()
+
+def canonical_filename(filename):
+    filename = filename.replace("-listings.gz", "-listings.csv.gz")
+    return "20260917-London-listings.csv.gz" if filename == "london-listings.csv.gz" else filename
+
+def fetch_file(url, filename):
+    filename = canonical_filename(filename)
+    target = DATA_DIR / filename
+
+    def valid_file(path):
+        if not path.exists() or path.stat().st_size == 0:
+            return False
+        if filename.endswith(".gz"):
+            try:
+                with gzip.open(path, "rb") as source:
+                    while source.read(1024 * 1024):
+                        pass
+            except (EOFError, OSError):
+                return False
+        return True
+
+    if not valid_file(target):
+        temporary = target.with_suffix(target.suffix + ".part")
+
+        for attempt in range(3):
+            try:
+                print(f"Downloading {filename}: attempt {attempt + 1}")
+
+                with urlopen(
+                    Request(url, headers={"User-Agent": "Mozilla/5.0"}),
+                    timeout=180
+                ) as response, temporary.open("wb") as output:
+                    while chunk := response.read(1024 * 1024):
+                        output.write(chunk)
+
+                if not valid_file(temporary):
+                    raise IOError(f"Incomplete download: {filename}")
+
+                temporary.replace(target)
+                break
+
+            except Exception as error:
+                print(f"Download failed: {error}")
+                if attempt == 2:
+                    raise
+                time.sleep(2)
+
+            finally:
+                temporary.unlink(missing_ok=True)
+
+    with target.open("rb") as source:
+        digest = sha256_stream(source)
+
+    lock_path = DATA_DIR / "cache_lock.json"
+    if lock_path.exists():
+        locked = json.loads(lock_path.read_text())
+        if filename in locked:
+            assert locked[filename] == digest, f"Input version changed: {filename}"
+
+    source_records.append({
+        "file": filename,
+        "url": url,
+        "sha256": digest
+    })
+
+    return target
+
+def fetch_json_response(url, params, filename):
+    path = fetch_file(url + "?" + urlencode(params), filename)
+    payload = json.loads(path.read_text())
+    return payload if "response" in payload else {"response":payload}
+
+def save_figure(fig, filename):
+    fig.savefig(FIGURE_DIR / filename, bbox_inches="tight", facecolor="white")
+```
+```{python}
+#| include: false
+SECTION_DIR = ASSET_ROOT / "q1"
+ASSET_DIR = SECTION_DIR
+FIGURE_DIR = SECTION_DIR / "figures"
+TABLE_DIR = SECTION_DIR / "tables"
+for folder in (FIGURE_DIR, TABLE_DIR):
+    folder.mkdir(parents=True, exist_ok=True)
+source_records = []
+```
+```{python}
+#| include: false
+url = "https://orca.casa.ucl.ac.uk/~jreades/data/20260917-London-listings.csv.gz"
+listings_path = fetch_file(url, "20260917-London-listings.csv.gz")
+with gzip.open(listings_path, "rb") as source:
+    current_csv_hash = sha256_stream(source)
+assert current_csv_hash == "64db0268cf3563498ca27e1094084b6b8ae8014310be668f418ad15996619a03", "The course snapshot differs from the audited input; investigate before proceeding."
+listings = pd.read_csv(listings_path, low_memory=False, dtype={"id": "string", "host_id": "string"})
+# Display only fields needed for this analysis, avoiding personal profile details.
+```
+```{python}
+#| include: false
+audit_columns = ["id", "host_id", "room_type", "neighbourhood_cleansed",
+                 "latitude", "longitude", "last_scraped", "source"]
+quality_summary = pd.DataFrame({
+    "missing_count": listings[audit_columns].isna().sum(),
+    "missing_pct": listings[audit_columns].isna().mean().mul(100)
+})
+scrape_dates = pd.to_datetime(listings["last_scraped"], errors="coerce")
+coordinates = listings[["latitude", "longitude"]].apply(pd.to_numeric, errors="coerce")
+invalid_coordinates = (coordinates.isna().any(axis=1)
+                       | ~coordinates["latitude"].between(-90, 90)
+                       | ~coordinates["longitude"].between(-180, 180))
+diagnostics = pd.Series({
+    "rows": len(listings), "unique_listing_ids": listings["id"].nunique(),
+    "duplicate_listing_ids": listings["id"].dropna().duplicated().sum(),
+    "duplicate_rows": listings.duplicated().sum(),
+    "invalid_global_coordinates": invalid_coordinates.sum(),
+    "previous_scrape_records": listings["source"].eq("previous scrape").sum(),
+    "missing_host_ids": listings["host_id"].isna().sum()
+})
+assert listings["id"].notna().all() and listings["id"].is_unique
+assert listings[["room_type", "neighbourhood_cleansed"]].notna().all().all()
+assert scrape_dates.notna().all()
+assert not invalid_coordinates.any()
+assert set(listings["room_type"]) == {"Entire home/apt", "Private room", "Hotel room", "Shared room"}
+assert len(listings) == 91954
+london_ids_valid = bool(
+    listings["id"].notna().all() and listings["id"].is_unique
+)
+quality_summary.to_csv(TABLE_DIR / "current_data_quality.csv")
+```
+```{python}
+#| include: false
+borough_counts = listings.groupby("neighbourhood_cleansed")["id"].nunique()
+borough_ranked = borough_counts.sort_values(ascending=False)
+room_counts = listings["room_type"].value_counts()
+```
+```{python}
+#| include: false
+top_10 = borough_ranked.head(10)
+top_10_total = top_10.sum()
+london_total = listings["id"].nunique()
+top_10_share = top_10_total / london_total * 100
+print(f"Listings in the top 10 boroughs: {top_10_total:,}")
+print(f"Share of all London listings: {top_10_share:.1f}%")
+```
+```{python}
+#| include: false
+entire_homes = listings[listings["room_type"] == "Entire home/apt"]
+len(entire_homes)
+entire_home_counts = (
+    entire_homes.groupby("neighbourhood_cleansed")["id"]
+    .nunique()
+    .sort_values(ascending=False)
+)
+top_10_entire_total = entire_home_counts.nlargest(10).sum()
+london_entire_total = entire_homes["id"].nunique()
+entire_home_share = top_10_entire_total / london_entire_total * 100
+assert set(top_10.index) == set(entire_home_counts.nlargest(10).index), "Revise the 'same ten areas' statement if membership changes."
+print(f"Entire-home listings in the top 10 boroughs: {top_10_entire_total:,}")
+print(f"Share of London's entire-home listings: {entire_home_share:.1f}%")
+```
+```{python}
+#| include: false
+entire_home_counts = entire_homes.groupby(
+    "neighbourhood_cleansed"
+)["id"].nunique()
+entire_home_proportion = (
+    entire_home_counts / borough_counts * 100
+)
+borough_summary = pd.DataFrame({
+    "total_listings": borough_counts,
+    "entire_home_listings": entire_home_counts,
+    "entire_home_pct": entire_home_proportion
+})
+london_entire_home_pct = (
+    entire_homes["id"].nunique() /
+    listings["id"].nunique() * 100
+)
+
+print(f"London-wide proportion: {london_entire_home_pct:.2f}%")
+assert len(borough_summary) == 33
+assert borough_summary["total_listings"].sum() == london_total == 91954
+assert borough_summary["entire_home_listings"].sum() == london_entire_total == 61074
+assert borough_summary["entire_home_listings"].le(borough_summary["total_listings"]).all()
+assert borough_summary["entire_home_pct"].between(0, 100).all()
+assert np.isclose(london_entire_home_pct, 61074 / 91954 * 100)
+borough_summary.to_csv(TABLE_DIR / "borough_summary_original_metrics.csv")
+```
+```{python}
+#| include: false
+base_url = "https://orca.casa.ucl.ac.uk/~jreades/data/"
+
+files = {
+    2016: "20160202-London-listings.csv.gz",
+    2020: "20201100-London-listings.csv.gz",
+    2024: "20240614-London-listings.csv.gz",
+    2026: "20260917-London-listings.csv.gz"
+}
+```
+
+```{python}
+#| include: false
+
+historical_diagnostics = []
+results = []
+expected_borough_names = set(borough_counts.index)
+
+for year, filename in files.items():
+    path = fetch_file(base_url + filename, filename)
+    available = pd.read_csv(path, nrows=0).columns
+
+    required = {
+        "id", "host_id", "room_type",
+        "neighbourhood_cleansed", "last_scraped"
+    }
+    assert required <= set(available), filename
+
+    has_source = "source" in available
+    selected = sorted(required | ({"source"} if has_source else set()))
+
+    seen_ids = set()
+    borough_names = set()
+    room_types = set()
+    total = 0
+    entire = 0
+    missing_hosts = 0
+    previous_scrape = 0
+    missing_source = 0
+    date_min = None
+    date_max = None
+
+    reader = pd.read_csv(
+        path,
+        usecols=selected,
+        dtype={"id": "string", "host_id": "string"},
+        chunksize=10000
+    )
+
+    for chunk in reader:
+        assert chunk["id"].notna().all(), filename
+        assert chunk["id"].is_unique, filename
+        assert chunk[
+            ["room_type", "neighbourhood_cleansed"]
+        ].notna().all().all(), filename
+
+        ids = set(chunk["id"].tolist())
+        assert not seen_ids.intersection(ids), filename
+        seen_ids.update(ids)
+
+        total += len(chunk)
+        entire += int(chunk["room_type"].eq("Entire home/apt").sum())
+        missing_hosts += int(chunk["host_id"].isna().sum())
+
+        borough_names.update(chunk["neighbourhood_cleansed"].unique())
+        room_types.update(chunk["room_type"].unique())
+
+        dates = pd.to_datetime(chunk["last_scraped"], errors="coerce")
+        assert dates.notna().all(), filename
+
+        current_min = dates.min()
+        current_max = dates.max()
+
+        date_min = (
+            current_min if date_min is None
+            else min(date_min, current_min)
+        )
+        date_max = (
+            current_max if date_max is None
+            else max(date_max, current_max)
+        )
+
+        if has_source:
+            previous_scrape += int(
+                chunk["source"].eq("previous scrape").sum()
+            )
+            missing_source += int(chunk["source"].isna().sum())
+
+    assert total == len(seen_ids), filename
+    assert borough_names == expected_borough_names, filename
+
+    results.append({
+        "Year": year,
+        "Total Listings": total,
+        "Entire-home Listings": entire,
+        "Entire-home Share (%)": entire / total * 100,
+        "Observation date": date_min
+    })
+
+    historical_diagnostics.append({
+        "Year": year,
+        "File": filename,
+        "Rows": total,
+        "Scraped from": date_min,
+        "Scraped to": date_max,
+        "Missing host IDs": missing_hosts,
+        "Room types": "; ".join(sorted(room_types)),
+        "Source field": "present" if has_source else "absent",
+        "Previous scrape records":
+            previous_scrape if has_source else pd.NA,
+        "Missing source records":
+            missing_source if has_source else pd.NA
+    })
+
+    print(f"{year}: {total:,} listings processed")
+
+    del reader, chunk, seen_ids
+
+historical_quality = pd.DataFrame(historical_diagnostics)
+historical_quality.to_csv(
+    TABLE_DIR / "historical_quality.csv",
+    index=False
+)
+
+trends = (
+    pd.DataFrame(results)
+    .sort_values("Observation date")
+    .reset_index(drop=True)
+)
+
+assert trends["Total Listings"].tolist() == [
+    33715, 76984, 93481, 91954
+]
+assert trends["Entire-home Listings"].tolist() == [
+    17625, 42209, 59190, 61074
+]
+assert np.isclose(
+    trends.loc[
+        trends["Year"].eq(2026),
+        "Entire-home Share (%)"
+    ].iloc[0],
+    london_entire_home_pct
+)
+
+trends.to_csv(
+    TABLE_DIR / "historical_snapshots.csv",
+    index=False
+)
+```
+The September 2026 course snapshot contains **91,954 advertisements** across London's 33 boroughs; **61,074 (66.42%)** advertise entire homes. The ten largest borough counts account for **64.4%** of advertisements [@course_listings2026]. Listing IDs are unique and borough totals reconcile, supporting the snapshot counts, but advertisements do not identify distinct dwellings.
+
+@fig-q1-history compares selected snapshots, collected in different months, rather than a continuous annual series.
+
+```{python}
+#| fig-pos: H
+#| label: fig-q1-history
+#| fig-cap: "London Airbnb listings and entire-home share across four selected snapshots. Source: course Inside Airbnb files. Lines connect observations from different seasons."
+fig,axes = plt.subplots(1,2,figsize=(7.2,3.6))
+configs=[("Total Listings","Airbnb advertisements","(a) Observed listing total",False),
+         ("Entire-home Share (%)","Entire homes (% of all advertisements)","(b) Entire-home share",True)]
+for ax,(column,ylabel,title,percentage) in zip(axes,configs):
+    ax.plot(trends["Observation date"],trends[column],marker="o",markersize=6,linewidth=2,color="#237AA5")
+    for _,row in trends.iterrows():
+        label=f"{row[column]:.2f}%" if percentage else f"{row[column]:,.0f}"
+        ax.annotate(label,(row["Observation date"],row[column]),xytext=((12,-14) if int(row["Year"])==2026 else (-10,10) if int(row["Year"])==2024 else (0,9)),textcoords="offset points",ha="center",fontsize=9)
+    ax.set_xticks(trends["Observation date"])
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%b\n%Y"))
+    ax.set(title=title,xlabel="Observed snapshot month",ylabel=ylabel,
+           ylim=(0,100 if percentage else trends[column].max()*1.23))
+    ax.margins(x=0.12)
+    if not percentage:ax.yaxis.set_major_formatter(matplotlib.ticker.StrMethodFormatter("{x:,.0f}"))
+    ax.grid(axis="y",alpha=0.15)
+fig.tight_layout(rect=(0,0,1,1),w_pad=2)
+save_figure(fig,"17_historical_comparison.png")
+fig.savefig(FIGURE_DIR / "17_historical_comparison.svg",bbox_inches="tight",facecolor="white")
+plt.show()
+```
+Between the 2016 and 2026 snapshots, advertisements rose from **33,715 to 91,954** and entire homes from **17,625 to 61,074**. Differences in season and coverage prevent treating this as a continuous trend or evidence of housing loss.
+
+```{python}
+#| include: false
+boundary_service = "https://gis.london.gov.uk/arcgis/rest/services/apps/planning_data_map_02/MapServer/301"
+boundary_url = boundary_service + "/query?" + urlencode({
+    "where": "1=1", "outFields": "name,gss_code", "outSR": "4326", "f": "geojson"
+})
+boundary_path = fetch_file(boundary_url, "gla_london_boroughs.geojson")
+metadata_path = fetch_file(boundary_service + "?f=json", "gla_borough_layer_metadata.json")
+boundary_metadata = json.loads(metadata_path.read_text())
+assert "error" not in boundary_metadata
+borough_boundaries = gpd.read_file(boundary_path).rename(columns={"gss_code": "borough_code", "name": "boundary_name"})
+expected_london_codes = {f"E090000{i:02d}" for i in range(1, 34)}
+assert set(borough_boundaries["borough_code"]) == expected_london_codes
+assert borough_boundaries["borough_code"].is_unique and len(borough_boundaries) == 33
+assert borough_boundaries.crs is not None
+assert borough_boundaries.crs.to_epsg() == 4326
+assert borough_boundaries.geometry.notna().all()
+assert not borough_boundaries.geometry.is_empty.any()
+assert borough_boundaries.geometry.is_valid.all(), "Investigate invalid geometry; no automatic repair is applied."
+assert borough_boundaries.geom_type.isin(["Polygon", "MultiPolygon"]).all()
+borough_boundaries = borough_boundaries.to_crs(epsg=27700)
+
+stock_url = "https://assets.publishing.service.gov.uk/media/6a0dcbf65c3c79da61662e39/LiveTable125.ods"
+stock_path = fetch_file(stock_url, "LiveTable125_2025.ods")
+raw_stock = pd.read_excel(stock_path, sheet_name="LT_125_unrounded", header=None, engine="odf")
+header_candidates = raw_stock.index[raw_stock.eq("New ONS code").any(axis=1)].tolist()
+assert len(header_candidates) == 1
+header_row = header_candidates[0]
+stock_table = raw_stock.iloc[header_row + 1:].copy()
+stock_table.columns = raw_stock.iloc[header_row].astype(str).tolist()
+year_columns = [column for column in stock_table if str(column).startswith("2025")]
+assert len(year_columns) == 1
+dwelling_stock = stock_table.loc[
+    stock_table["New ONS code"].astype(str).str.fullmatch(r"E090000[0-9]{2}"),
+    ["New ONS code", "Area", year_columns[0]]
+].rename(columns={"New ONS code": "borough_code", "Area": "stock_name", year_columns[0]: "dwellings_2025"})
+dwelling_stock["dwellings_2025"] = pd.to_numeric(dwelling_stock["dwellings_2025"], errors="raise")
+assert set(dwelling_stock["borough_code"]) == expected_london_codes
+assert dwelling_stock["borough_code"].is_unique and len(dwelling_stock) == 33
+assert dwelling_stock["dwellings_2025"].notna().all() and dwelling_stock["dwellings_2025"].gt(0).all()
+
+def borough_name_key(series):
+    return series.astype("string").str.strip().str.casefold()
+
+statistics = borough_summary.reset_index().copy()
+statistics["name_key"] = borough_name_key(statistics["neighbourhood_cleansed"])
+lookup = borough_boundaries[["borough_code", "boundary_name"]].copy()
+lookup["name_key"] = borough_name_key(lookup["boundary_name"])
+assert lookup["name_key"].is_unique and statistics["name_key"].is_unique
+assert set(statistics["name_key"]) == set(lookup["name_key"]), "Unmatched Airbnb/GLA borough names"
+statistics = statistics.merge(lookup, on="name_key", validate="one_to_one", how="outer", indicator=True)
+assert statistics["_merge"].eq("both").all()
+statistics = statistics.drop(columns="_merge")
+statistics = statistics.merge(dwelling_stock, on="borough_code", how="outer", validate="one_to_one", indicator=True)
+assert statistics["_merge"].eq("both").all()
+assert borough_name_key(statistics["boundary_name"]).equals(borough_name_key(statistics["stock_name"]))
+statistics = statistics.drop(columns="_merge")
+assert statistics["total_listings"].sum() == london_total
+assert statistics["entire_home_listings"].sum() == london_entire_total
+statistics["listings_per_1000_dwellings"] = statistics["total_listings"].div(statistics["dwellings_2025"]).mul(1000)
+statistics["entire_homes_per_1000_dwellings"] = statistics["entire_home_listings"].div(statistics["dwellings_2025"]).mul(1000)
+assert np.isfinite(statistics[["listings_per_1000_dwellings", "entire_homes_per_1000_dwellings"]]).all().all()
+assert statistics["entire_homes_per_1000_dwellings"].le(statistics["listings_per_1000_dwellings"]).all()
+map_data = borough_boundaries.merge(statistics.drop(columns="boundary_name"), on="borough_code", how="left", validate="one_to_one")
+assert len(map_data) == 33 and map_data["total_listings"].notna().all()
+statistics.drop(columns="name_key").to_csv(TABLE_DIR / "borough_metrics_with_dwelling_stock.csv", index=False)
+```
+The maps distinguish market size, accommodation mix and entire-home advertisement intensity relative to borough dwelling stock. Central concentrations suggest where to investigate potential housing pressures; they do not measure homes removed from residential use. Denominators are MHCLG estimates at March 2025, preceding the September 2026 snapshot; boundaries are from GLA [@mhclg2026dwellingstock; @gla_borough_boundaries].
+
+```{python}
+#| fig-pos: H
+#| label: fig-q1-spatial
+#| fig-cap: "Borough scale, composition and entire-home advertisements per 1,000 dwellings. Sources: course Inside Airbnb, MHCLG stock at 31 March 2025 and GLA boundaries. Contains OS data: Crown copyright and database right, OGL v3.0."
+map_specs = [
+    ("total_listings", "Total Airbnb listings", "Blues", "Advertisements", "06_total_listings_map.png"),
+    ("entire_home_pct", "Entire-home share", "OrRd", "% of borough Airbnb", "07_entire_home_share_map.png"),
+    ("entire_homes_per_1000_dwellings", "Entire-home listing intensity", "YlOrRd", "Per 1,000 dwellings", "08_entire_home_intensity_map.png")
+]
+map_bounds = map_data.total_bounds
+map_caption = ("Airbnb: course snapshot 20260917 (scraped 18–23 September 2026); all supplied records.\n"
+               "Dwellings: MHCLG Table 125, 31 March 2025 (provisional). Boundaries: GLA official borough service.\n"
+               "Contains OS data © Crown copyright and database right; Open Government Licence v3.0.\n"
+               "Listing intensity does not measure housing loss. Continuous colour scales; separate units in each panel.")
+
+def draw_borough_map(ax, spec, labelled=False):
+    column, title, cmap, unit, _ = spec
+    vmax = 100 if column == "entire_home_pct" else float(map_data[column].max())
+    map_data.plot(column=column, cmap=cmap, vmin=0, vmax=vmax,
+                  linewidth=0.65, edgecolor="#6F6F6F", ax=ax,
+                  missing_kwds={"color": "lightgrey", "label": "Missing"})
+    ax.set_xlim(map_bounds[0] - 1800, map_bounds[2] + 1800)
+    ax.set_ylim(map_bounds[1] - 1800, map_bounds[3] + 1800)
+    ax.set_aspect("equal")
+    ax.set_axis_off()
+    ax.set_title(title, fontsize=10, pad=8)
+    colour = plt.cm.ScalarMappable(norm=matplotlib.colors.Normalize(0, vmax), cmap=cmap)
+    bar = ax.figure.colorbar(colour, ax=ax, orientation="horizontal", fraction=0.045, pad=0.02, shrink=0.90)
+    bar.set_label(unit, fontsize=9)
+    bar.ax.tick_params(labelsize=8)
+    if labelled:
+        labels = {"E09000001": "City of London", "E09000020": "Kensington & Chelsea", "E09000033": "Westminster"}
+        offsets = {"E09000001": (55, 30), "E09000020": (-80, -45), "E09000033": (-75, 45)}
+        for _, row in map_data[map_data["borough_code"].isin(labels)].iterrows():
+            point = row.geometry.representative_point()
+            ax.annotate(labels[row["borough_code"]], (point.x, point.y),
+                        xytext=offsets[row["borough_code"]], textcoords="offset points",
+                        fontsize=8, ha="center", arrowprops={"arrowstyle": "-", "color": "#333333", "lw": 0.7},
+                        bbox={"facecolor": "white", "alpha": 0.85, "edgecolor": "none", "pad": 1.5})
+
+for spec in map_specs:
+    fig, ax = plt.subplots(figsize=(9, 8.5))
+    draw_borough_map(ax, spec, labelled=True)
+    fig.text(0.05, 0.015, map_caption, fontsize=8, va="bottom")
+    fig.subplots_adjust(left=0.04, right=0.96, top=0.91, bottom=0.18)
+    save_figure(fig, spec[4])
+    plt.close(fig)
+
+fig, axes = plt.subplots(1, 3, figsize=(7.2, 3.8))
+for letter, ax, spec in zip("abc", axes, map_specs):
+    draw_borough_map(ax, spec)
+    ax.set_title(f"({letter}) {spec[1]}", fontsize=10)
+
+fig.subplots_adjust(left=0.025, right=0.98, bottom=0.17, top=0.90, wspace=0.22)
+save_figure(fig, "09_spatial_triptych.png")
+plt.show()
+```
+```{python}
+#| include: false
+del listings, entire_homes
+import gc
+gc.collect()
+
+city_files = {
+    "London": "london", "Amsterdam": "amsterdam", "New York": "new-york-city",
+    "Paris": "paris", "Dublin": "dublin", "Lisbon": "lisbon",
+    "Berlin": "berlin", "San Francisco": "san-francisco"
+}
+city_frames = {}
+city_rows, source_audits, activity_rows, portfolio_rows = [], [], [], []
+
+city_base_url = (
+    "https://raw.githubusercontent.com/lxr1219/FSDS_GroupWork/99af0491d06f40872be28c3668ade1cde25d7846/"
+    "city_comparison/city_data"
+)
+
+def portfolio_metrics(frame):
+    assert frame["host_id"].notna().all()
+
+    host_counts = frame.groupby("host_id", observed=True)["id"].nunique()
+    entire = frame["room_type"].eq("Entire home/apt")
+    entire_counts = frame.loc[entire].groupby(
+        "host_id", observed=True
+    )["id"].nunique()
+
+    b_accounts = entire_counts.index[entire_counts.ge(2)]
+    top_n = int(np.ceil(len(host_counts) * 0.01))
+    top_listings = host_counts.nlargest(top_n).sum()
+
+    return {
+        "host_accounts": len(host_counts),
+        "b_host_accounts": len(b_accounts),
+        "scenario_b_entire_home_share_pct":
+            frame.loc[entire, "host_id"].isin(b_accounts).mean() * 100,
+        "top_one_pct_host_accounts": top_n,
+        "top_one_pct_host_listing_share_pct":
+            top_listings / len(frame) * 100
+    }
+
+for city, slug in city_files.items():
+    print(f"Processing {city}", flush=True)
+    url = f"{city_base_url}/{slug}-listings.gz"
+    file_path = fetch_file(url, f"{slug}-listings.csv.gz")
+    usecols = ["id", "host_id", "room_type", "source", "last_scraped",
+               "minimum_nights", "estimated_occupancy_l365d",
+               "neighbourhood_cleansed", "neighbourhood_group_cleansed"]
+    frame = pd.read_csv(
+    file_path,
+    usecols=usecols,
+    dtype={
+        "id": "string",
+        "host_id": "string",
+        "room_type": "string",
+        "source": "string",
+        "neighbourhood_cleansed": "string",
+        "neighbourhood_group_cleansed": "string",
+        "minimum_nights": "float32",
+        "estimated_occupancy_l365d": "float32"
+    }
+)
+    assert frame["id"].notna().all() and frame["id"].is_unique, city
+    assert frame["room_type"].notna().all() and frame["host_id"].notna().all(), city
+    frame["estimated_occupancy_l365d"] = pd.to_numeric(frame["estimated_occupancy_l365d"], errors="raise")
+    frame["minimum_nights"] = pd.to_numeric(frame["minimum_nights"], errors="raise")
+    dates = pd.to_datetime(frame["last_scraped"], errors="raise")
+    assert dates.notna().all() and dates.dt.year.eq(2026).all() and dates.dt.month.eq(9).all(), city
+    if city in {"London", "Lisbon"}:
+        city_frames[city] = frame[
+            [
+                "id",
+                "host_id",
+                "room_type",
+                "source",
+                "minimum_nights",
+                "neighbourhood_cleansed",
+                "neighbourhood_group_cleansed",
+                "estimated_occupancy_l365d"
+            ]
+        ].copy()
+    entire = frame.loc[frame["room_type"].eq("Entire home/apt")]
+    assert entire["estimated_occupancy_l365d"].notna().all(), city
+    assert entire["estimated_occupancy_l365d"].between(0,365).all(), city
+    # Retain unknown source status; exclude only explicit previous-scrape records.
+    filtered = frame.loc[
+    frame["source"].ne("previous scrape").fillna(True)
+]
+    filtered_entire = filtered.loc[filtered["room_type"].eq("Entire home/apt")]
+    pm = portfolio_metrics(frame)
+    city_rows.append({
+        "city":city, "total_listings":len(frame), "entire_home_listings":len(entire),
+        "entire_home_share_pct":len(entire)/len(frame)*100,
+        "estimated_gt90_all_pct":entire["estimated_occupancy_l365d"].gt(90).mean()*100,
+        "estimated_gt90_excluding_previous_pct":filtered_entire["estimated_occupancy_l365d"].gt(90).mean()*100,
+        **pm
+    })
+    with open(file_path, "rb") as f:
+        file_hash = sha256_stream(f)
+    source_audits.append({
+        "city":city, "file":file_path.name, "sha256": file_hash,
+        "scraped_from":str(dates.min().date()), "scraped_to":str(dates.max().date()),
+        "records":len(frame), "previous_scrape_records":int(frame["source"].eq("previous scrape").sum()),
+        "unknown_source_records":int(frame["source"].isna().sum()),
+        "entire_home_records":len(entire), "missing_entire_home_occupancy":int(entire["estimated_occupancy_l365d"].isna().sum()),
+        "missing_entire_home_minimum_stay":int(entire["minimum_nights"].isna().sum())
+    })
+    for cohort, subset in [("all_records",frame),("excluding_previous_scrape",filtered)]:
+        portfolio_rows.append({"city":city,"cohort":cohort,**portfolio_metrics(subset)})
+        eh = subset.loc[subset["room_type"].eq("Entire home/apt")]
+        for scope, sample in [("all_entire_homes",eh),("minimum_stay_below_30",eh.loc[eh["minimum_nights"].lt(30)])]:
+            for threshold in [30, 60, 90, 120]:
+                n_above = int(
+                    sample["estimated_occupancy_l365d"].gt(threshold).sum()
+                )
+
+                if len(sample) == 0:
+                    print(f"Empty sample: {city}, {cohort}, {scope}", flush=True)
+
+                activity_rows.append({
+                    "city": city,
+                    "cohort": cohort,
+                    "scope": scope,
+                    "threshold_nights": threshold,
+                    "denominator_entire_homes": len(sample),
+                    "numerator_above_threshold": n_above,
+                    "share_pct": n_above / len(sample) * 100 if len(sample) else np.nan
+                })
+
+    del entire, filtered, filtered_entire, pm, dates, subset, eh, sample
+
+    if city not in {"London", "Lisbon"}:
+        del frame
+
+    print(f"Completed {city}", flush=True)
+
+comparison = pd.DataFrame(city_rows)
+source_audit = pd.DataFrame(source_audits)
+activity_sensitivity = pd.DataFrame(activity_rows)
+portfolio_sensitivity = pd.DataFrame(portfolio_rows)
+london_comparison = comparison.set_index("city").loc["London"]
+assert int(london_comparison["total_listings"]) == london_total
+
+with gzip.open(DATA_DIR / "20260917-London-listings.csv.gz", "rb") as supplied_london:
+    assert sha256_stream(supplied_london) == current_csv_hash
+    
+supplied_path = fetch_file(
+    f"{city_base_url}/city_comparison.csv",
+    "supplied_city_comparison.csv"
+)
+supplied = pd.read_csv(supplied_path)
+supplied["City"] = supplied["City"].replace({"New York City":"New York"})
+supplied = supplied.set_index("City")
+reconciliation_columns = {
+    "total_listings":"Listings", "entire_home_listings":"Entire homes",
+    "entire_home_share_pct":"Entire share (%)", "estimated_gt90_all_pct":"Entire >90 nights (%)",
+    "estimated_gt90_excluding_previous_pct":"Entire >90 nights, excl. previous scrape (%)",
+    "scenario_b_entire_home_share_pct":"B share of entire homes (%)",
+    "top_one_pct_host_listing_share_pct":"Top 1% hosts' listing share (%)"
+}
+for column, reported_column in reconciliation_columns.items():
+    for _, row in comparison.iterrows():
+        assert np.isclose(row[column], supplied.loc[row["city"],reported_column], atol=0.0051, rtol=0), (row["city"],column)
+
+comparison.to_csv(TABLE_DIR / "cross_city_comparison.csv",index=False)
+source_audit.to_csv(TABLE_DIR / "cross_city_source_audit.csv",index=False)
+activity_sensitivity.to_csv(TABLE_DIR / "cross_city_activity_sensitivity.csv",index=False)
+portfolio_sensitivity.to_csv(TABLE_DIR / "cross_city_portfolio_sensitivity.csv",index=False)
+```
+```{python}
+#| include: false
+activity = comparison.sort_values(
+    "estimated_gt90_excluding_previous_pct")
+fig, ax = plt.subplots(figsize=(7.2, 4.5))
+positions = np.arange(len(activity))
+ax.barh(positions - 0.18, activity["estimated_gt90_all_pct"], height=0.32,
+        color="#C6CFD5", label="All supplied records")
+colors = ["#237AA5" if c == "London" else "#627C8F"
+          for c in activity["city"]]
+bars = ax.barh(positions + 0.18, activity["estimated_gt90_excluding_previous_pct"],
+               height=0.32, color=colors, label="Excluding previous scrape")
+for bar, value in zip(bars, activity["estimated_gt90_excluding_previous_pct"]):
+    ax.text(value + 0.8, bar.get_y() + bar.get_height()/2, f"{value:.1f}%", va="center", fontsize=9)
+for y, value in zip(positions - 0.18, activity["estimated_gt90_all_pct"]):
+    ax.text(value + 0.8, y, f"{value:.1f}%", va="center", fontsize=8, color="#586775")
+ax.set(yticks=positions, yticklabels=[c + (" *" if c == "New York" else " region †" if c == "Lisbon" else "") for c in activity["city"]], xlim=(0, 72),
+       xlabel="Entire-home listings with estimated annual occupancy >90 nights (%)",
+       title="Estimated activity across eight datasets")
+ax.invert_yaxis()
+ax.legend(loc="upper right", frameon=False, fontsize=8)
+ax.grid(axis="x", alpha=0.15)
+ax.set_axisbelow(True)
+fig.tight_layout(rect=(0, 0, 1, 1))
+save_figure(fig, "10_cross_city_estimated_activity.png")
+plt.show()
+```
+```{python}
+#| include: false
+short_activity = activity_sensitivity.loc[
+    activity_sensitivity["scope"].eq("minimum_stay_below_30") &
+    activity_sensitivity["threshold_nights"].eq(90)
+].pivot(index="city",columns="cohort",values="share_pct").sort_values("excluding_previous_scrape")
+fig, ax = plt.subplots(figsize=(10.5,6))
+positions = np.arange(len(short_activity))
+ax.barh(positions-0.18,short_activity["all_records"],height=0.32,color="#C6CFD5",label="All records; minimum stay <30 nights")
+colors = ["#237AA5" if c=="London" else "#627C8F" for c in short_activity.index]
+bars = ax.barh(positions+0.18,short_activity["excluding_previous_scrape"],height=0.32,color=colors,
+              label="Excluding previous scrape; minimum stay <30 nights")
+for bar,value in zip(bars,short_activity["excluding_previous_scrape"]):
+    ax.text(value+0.8,bar.get_y()+bar.get_height()/2,f"{value:.1f}%",va="center",fontsize=9)
+ax.set(yticks=positions,yticklabels=[c + (" *" if c == "New York" else " region †" if c == "Lisbon" else "") for c in short_activity.index],xlim=(0,100),
+       xlabel="Entire-home listings with estimated occupancy >90 nights (%)",
+       title="Eight-city sensitivity: minimum stay below 30 nights")
+ax.invert_yaxis()
+ax.legend(loc="upper right",frameon=False,fontsize=8)
+ax.grid(axis="x",alpha=0.15)
+ax.set_axisbelow(True)
+fig.text(0.02,0.02,"Source: recomputed September 2026 listing files. Missing minimum stays excluded from this sample.\n"
+         "* New York is retained. † Lisbon file: 16 municipalities. Neither filter establishes compliance.",fontsize=8)
+fig.tight_layout(rect=(0,0.08,1,1))
+save_figure(fig,"13_minimum_stay_activity_sensitivity.png")
+plt.show()
+```
+Across eight supplied city-labelled datasets [@insideairbnb_cities2026], **26.94%** of London's entire-home advertisements have estimated occupancy above 90 nights after excluding records labelled “previous scrape”, the second-lowest share. This common screen is not a legal-breach rate: London's planning exemption concerns calendar-year use and permission status, whereas occupancy is modelled over a rolling year [@gla_shortlets]. Boundaries, minimum stays and regulations also differ.
+
+The comparison below uses two pairs of administrative areas. Inner London and Lisbon municipality form the main comparison; Greater London and the 16-municipality Lisbon district test how the result changes with the boundary chosen. Housing stock for all four areas is measured in 2021, using MHCLG and the INE BGRI2021 census [@mhclg2026dwellingstock; @ine_bgri2021].
+
+```{python}
+#| include: false
+# Use the 2021 housing year and exactly match each listing geography.
+stock_2021_column = [c for c in stock_table if str(c).startswith("2021")]
+assert len(stock_2021_column) == 1
+stock_2021_column = stock_2021_column[0]
+inner_start = stock_table.index[stock_table["Area"].eq("Inner London")][0]
+outer_start = stock_table.index[stock_table["Area"].eq("Outer London")][0]
+inner_stock_rows = stock_table.loc[(stock_table.index > inner_start) & (stock_table.index < outer_start)]
+inner_stock_rows = inner_stock_rows.loc[inner_stock_rows["New ONS code"].astype(str).str.fullmatch(r"E090000[0-9]{2}")]
+inner_names = set(inner_stock_rows["Area"])
+assert len(inner_names) == 14
+london_2021_stock = float(pd.to_numeric(stock_table.loc[stock_table["New ONS code"].eq("E12000007"),stock_2021_column]).iloc[0])
+inner_2021_stock = float(pd.to_numeric(inner_stock_rows[stock_2021_column]).sum())
+assert london_2021_stock == 3715732 and inner_2021_stock == 1592939
+
+ine_base = "https://gisserver.ine.pt/arcgis/rest/services/BGRI2021/BGRI/FeatureServer"
+
+housing_statistics = [
+    {
+        "statisticType": "sum",
+        "onStatisticField": "N_ALOJAMENTOS_FAM_CLASS_RHABIT",
+        "outStatisticFieldName": "SUM_N_ALOJAMENTOS_FAM_CLASS_RHABIT",
+    },
+    {
+        "statisticType": "sum",
+        "onStatisticField": "N_ALOJAMENTOS_FAM_CLASS_VAGOS_",
+        "outStatisticFieldName": "SUM_N_ALOJAMENTOS_FAM_CLASS_VAGOS_",
+    },
+]
+
+housing_payload = fetch_json_response(f'{ine_base}/0/query', {'where': "DT21='11'", 'groupByFieldsForStatistics': 'DTMN21', 'outStatistics': json.dumps(housing_statistics), 'returnGeometry': 'false', 'f': 'json'}, "ine_lisbon_district_housing_2021.json")
+
+names_payload = fetch_json_response(f'{ine_base}/4/query', {'where': "DTMN20 LIKE '11%'", 'outFields': 'DTMN20,MUNICIPIO', 'returnGeometry': 'false', 'f': 'json'}, "ine_lisbon_municipality_names.json")
+assert "error" not in housing_payload["response"] and "error" not in names_payload["response"]
+portugal_housing = pd.DataFrame([f["attributes"] for f in housing_payload["response"]["features"]])
+portugal_names = pd.DataFrame([f["attributes"] for f in names_payload["response"]["features"]])
+portugal_housing = portugal_housing.merge(portugal_names,left_on="DTMN21",right_on="DTMN20",validate="one_to_one")
+components = ["SUM_N_ALOJAMENTOS_FAM_CLASS_RHABIT","SUM_N_ALOJAMENTOS_FAM_CLASS_VAGOS_"]
+assert portugal_housing[components].notna().all().all()
+portugal_housing["conventional_dwellings_2021"] = portugal_housing[components].sum(axis=1)
+assert len(portugal_housing) == 16 and portugal_housing["DTMN21"].is_unique
+assert portugal_housing["conventional_dwellings_2021"].sum() == 1188665
+assert portugal_housing.loc[portugal_housing["DTMN21"].eq("1106"),"conventional_dwellings_2021"].iloc[0] == 319640
+# The supplied listing labels omit accented characters. Require an exact,
+# one-to-one match after applying the same ASCII omission and case-folding.
+def ascii_name_key(value):
+    return str(value).encode("ascii",errors="ignore").decode().strip().casefold()
+portugal_housing["listing_name_key"] = portugal_housing["MUNICIPIO"].map(ascii_name_key)
+listing_groups = city_frames["Lisbon"]["neighbourhood_group_cleansed"].dropna().unique()
+assert portugal_housing["listing_name_key"].is_unique
+assert set(portugal_housing["listing_name_key"]) == {ascii_name_key(x) for x in listing_groups}
+group_lookup = {ascii_name_key(x):x for x in listing_groups}
+portugal_housing["listing_municipality_name"] = portugal_housing["listing_name_key"].map(group_lookup)
+portugal_housing.to_csv(TABLE_DIR / "lisbon_district_housing_by_municipality.csv",index=False)
+
+lisbon_municipal = city_frames["Lisbon"].loc[city_frames["Lisbon"]["neighbourhood_group_cleansed"].eq("Lisboa")]
+assert len(lisbon_municipal) == 17153
+inner_listings = city_frames["London"].loc[city_frames["London"]["neighbourhood_cleansed"].isin(inner_names)]
+regions = [
+    ("Inner London",inner_listings,inner_2021_stock),
+    ("Lisbon municipality",lisbon_municipal,319640),
+    ("Greater London",city_frames["London"],london_2021_stock),
+    ("Lisbon district (16 municipalities)",city_frames["Lisbon"],1188665)
+]
+matched_rows = []
+for region,frame,housing in regions:
+    for cohort,subset in [("all_records",frame),("excluding_previous_scrape",frame.loc[
+    frame["source"].ne("previous scrape").fillna(True)
+])]:
+        eh = subset.loc[subset["room_type"].eq("Entire home/apt")]
+        screened = eh.loc[eh["minimum_nights"].lt(30) & eh["estimated_occupancy_l365d"].gt(90)]
+        above = int(eh["estimated_occupancy_l365d"].gt(90).sum())
+        matched_rows.append({"region":region,"cohort":cohort,"dwellings_2021":housing,
+            "total_listings":len(subset),"entire_home_listings":len(eh),
+            "entire_homes_per_1000":len(eh)/housing*1000,
+            "short_stay_gt90_count":len(screened),"short_stay_gt90_per_1000":len(screened)/housing*1000,
+            "gt90_entire_home_count":above,"gt90_entire_home_pct":above/len(eh)*100,
+            **portfolio_metrics(subset)})
+matched_comparison = pd.DataFrame(matched_rows)
+matched_comparison.to_csv(TABLE_DIR / "london_lisbon_boundary_comparison.csv",index=False)
+
+# Use identical indicator scales for the primary and boundary-sensitivity comparisons.
+def plot_boundary_pair(names,title,filename):
+    fig,axes = plt.subplots(3,1,figsize=(7.2,4.0))
+    colors=["#237AA5","#D67D2D"]
+    labels=["Inner London" if name=="Inner London" else "Greater London" if name=="Greater London"
+            else "Lisbon city" if name=="Lisbon municipality" else "Lisbon district" for name in names]
+    full=matched_comparison.loc[matched_comparison["cohort"].eq("all_records")].set_index("region").loc[names]
+    filtered=matched_comparison.loc[matched_comparison["cohort"].eq("excluding_previous_scrape")].set_index("region").loc[names]
+    configs=[("entire_homes_per_1000","(a) Entire-home advertisement intensity","Advertisements per 1,000 dwellings",50),
+             ("short_stay_gt90_per_1000","(b) Minimum stay <30 nights; estimated occupancy >90 nights","Advertisements per 1,000 dwellings",22),
+             ("gt90_entire_home_pct","(c) Entire homes with estimated occupancy >90 nights","Share of entire-home advertisements (%)",65)]
+    yy=np.arange(2)
+    for i,(ax,(column,panel_title,xlabel,xmax)) in enumerate(zip(axes,configs)):
+        grey=ax.barh(yy-0.24,full[column],height=0.28,color="#C6CFD5")
+        bars=ax.barh(yy+0.24,filtered[column],height=0.28,color=colors)
+        for series,barset,textcolor in [(full[column],grey,"#5B646A"),(filtered[column],bars,"#222222")]:
+            for bar,value in zip(barset,series):
+                label=f"{value:.2f}" + ("%" if i==2 else "")
+                ax.text(value+xmax*0.012,bar.get_y()+bar.get_height()/2,label,va="center",fontsize=9,color=textcolor)
+        ax.set(yticks=yy,yticklabels=labels,xlim=(0,xmax),ylim=(1.55,-0.55))
+        ax.set_xlabel(xlabel,fontsize=9)
+        ax.set_title(panel_title,fontsize=10,pad=6)
+        ax.tick_params(labelsize=9)
+        ax.grid(axis="x",alpha=0.16)
+        ax.set_axisbelow(True)
+    fig.tight_layout(h_pad=1.25)
+    save_figure(fig,filename+".png")
+    fig.savefig(FIGURE_DIR / (filename+".svg"),bbox_inches="tight",facecolor="white")
+    plt.show()
+```
+```{python}
+#| fig-pos: H
+#| label: fig-q1-primary
+#| fig-cap: "Primary comparison: Inner London and Lisbon municipality, using 2021 dwelling stock. Grey: all records; blue/orange: previous-scrape records excluded. Sources: MHCLG and INE BGRI2021."
+plot_boundary_pair(["Inner London","Lisbon municipality"],
+                   "3 | Primary comparison: Inner London and Lisbon city","14_primary_inner_london_lisbon_city")
+```
+```{python}
+#| fig-pos: H
+#| label: fig-q1-boundary
+#| fig-cap: "Boundary sensitivity: Greater London and the 16-municipality Lisbon district. Grey: all records; blue/orange: previous-scrape records excluded. Housing stock: 2021, MHCLG and INE BGRI2021."
+plot_boundary_pair(["Greater London","Lisbon district (16 municipalities)"],
+                   "4 | Regional sensitivity: Greater London and Lisbon district","15_supplement_greater_london_lisbon_district")
+```
+Inner London's entire-home advertisement intensity is lower than Lisbon municipality's (**29.34 versus 40.29 per 1,000 dwellings**). After excluding carried-over records, the short-stay, estimated >90-night intensity is also lower (**5.44 versus 17.68**). However, the full-record regional comparison reverses the overall density ordering: **Greater London 16.44, Lisbon district 15.70**. Filtering changes it again (**10.93 versus 14.27**). London's relative exposure therefore depends on geography and record treatment.
+
+```{python}
+#| include: false
+# Check that all eight cities remain in both activity charts.
+assert len(activity) == len(short_activity) == len(comparison) == 8
+assert set(activity["city"]) == set(city_files)
+assert set(short_activity.index) == set(city_files)
+assert comparison.sort_values("estimated_gt90_all_pct")["city"].iloc[1] == "London"
+assert comparison.sort_values("estimated_gt90_excluding_previous_pct")["city"].iloc[1] == "London"
+assert short_activity.index[1] == "London"
+assert comparison.sort_values("scenario_b_entire_home_share_pct",ascending=False)["city"].iloc[1] == "London"
+threshold_ranks = activity_sensitivity.copy()
+threshold_ranks["activity_rank_lowest_first"] = threshold_ranks.groupby(
+    ["cohort","scope","threshold_nights"])["share_pct"].rank(method="min")
+threshold_ranks.to_csv(TABLE_DIR / "cross_city_activity_threshold_ranks.csv",index=False)
+```
+```{python}
+#| include: false
+source_manifest = pd.DataFrame(source_records).drop_duplicates("file", keep="last")
+lock_path = SECTION_DIR / "source_lock.json"
+current_hashes = source_manifest.set_index("file")["sha256"].to_dict()
+if lock_path.exists():
+    locked_hashes = json.loads(lock_path.read_text())
+    for filename, digest in current_hashes.items():
+        assert locked_hashes.get(filename) == digest, f"Source changed: {filename}"
+else:
+    lock_path.write_text(json.dumps(current_hashes, indent=2))
+source_manifest.to_csv(TABLE_DIR / "source_manifest.csv", index=False)
+checks = pd.Series({
+    "Course snapshot matches audited CSV": current_csv_hash == "64db0268cf3563498ca27e1094084b6b8ae8014310be668f418ad15996619a03",
+    "Listing IDs present and unique": bool(london_ids_valid),
+    "All 33 official borough codes": set(map_data["borough_code"]) == expected_london_codes,
+    "Borough listing totals reconcile": int(map_data["total_listings"].sum()) == london_total,
+    "Borough entire-home totals reconcile": int(map_data["entire_home_listings"].sum()) == london_entire_total,
+    "Valid polygon geometries": bool(map_data.geometry.is_valid.all()),
+    "Positive complete dwelling denominators": bool(map_data["dwellings_2025"].gt(0).all()),
+    "All four historical totals verified": trends["Total Listings"].tolist() == [33715, 76984, 93481, 91954]
+}, name="Passed")
+assert checks.all()
+checks.to_csv(TABLE_DIR / "validation_checks.csv")
+```
+Overall, **the evidence does not establish citywide loss of control**, while supporting local scrutiny. This is a qualified judgement, not proof of effective enforcement or harmless activity. Other comparator cities may themselves face housing pressures, and records remaining after source exclusion are not verified current observations. No universal safe-capacity threshold is inferred.
+
+\FloatBarrier
+
+### 2. How many professional landlords are there?
+
+Airbnb host accounts cannot be assumed to represent professional landlords because the dataset does not verify property ownership. We therefore use listing portfolios to identify potentially professional operators and test three definitions. Scenario A includes accounts managing at least two listings of any type; Scenario B requires at least two entire-home listings; and Scenario C requires at least three entire-home listings. Multi-listing accounts are used in the literature to examine commercialisation [@demir2021airbnb]. Scenario B is primary because multiple entire homes better align with the proposal's residential focus [@simcock2023housing]; C is a stricter sensitivity assumption, not a legal definition.
+
+```{python}
+#| include: false
+# Set up folders for Q2 outputs
+SECTION_DIR = ASSET_ROOT / "q2"
+FIGURE_DIR = SECTION_DIR / "figures"
+TABLE_DIR = SECTION_DIR / "tables"
+
+for folder in (FIGURE_DIR, TABLE_DIR):
+    folder.mkdir(parents=True, exist_ok=True)
+
+# Reuse the London dataset already downloaded in Q1
+listing_path = DATA_DIR / "20260917-London-listings.csv.gz"
+
+# Load only the columns needed for Q2
+q2_columns = [
+    "id", "host_id", "room_type",
+    "neighbourhood_cleansed", "last_scraped", "source",
+    "host_listings_count", "host_total_listings_count",
+    "calculated_host_listings_count", "availability_365",
+    "number_of_reviews", "number_of_reviews_ltm",
+    "number_of_reviews_l30d", "minimum_nights"
+]
+
+q2_listings = pd.read_csv(
+    listing_path,
+    usecols=q2_columns,
+    dtype={"id": "string", "host_id": "string", "source": "string"},
+    low_memory=False
+)
+
+assert len(q2_listings) == 91954
+assert q2_listings["id"].is_unique
+```
+```{python}
+#| include: false
+
+# 1. Exclude listings without an identifiable host account
+valid_listings = q2_listings.dropna(subset=["host_id"]).copy()
+
+# 2. Identify entire-home listings
+valid_listings["entire_home_id"] = valid_listings["id"].where(
+    valid_listings["room_type"] == "Entire home/apt"
+)
+
+# 3. Aggregate listing counts for each host account
+hosts = (
+    valid_listings.groupby("host_id")
+    .agg(
+        total_listings=("id", "nunique"),
+        entire_home_listings=("entire_home_id", "nunique")
+    )
+    .reset_index()
+)
+
+# 4. Apply three definitions of professional hosts
+hosts["scenario_a"] = hosts["total_listings"] >= 2
+hosts["scenario_b"] = hosts["entire_home_listings"] >= 2
+hosts["scenario_c"] = hosts["entire_home_listings"] >= 3
+
+# 5. Summarise each scenario
+results = []
+
+for scenario in ["a", "b", "c"]:
+    selected = hosts[hosts[f"scenario_{scenario}"]]
+
+    results.append({
+        "Scenario": scenario.upper(),
+        "Host accounts": len(selected),
+        "Entire-home listings managed":
+            selected["entire_home_listings"].sum(),
+        "Share of entire-home listings (%)":
+            selected["entire_home_listings"].sum()
+            / q2_listings["room_type"].eq("Entire home/apt").sum()
+            * 100
+    })
+
+scenario_summary = pd.DataFrame(results)
+
+# 6. Validate the main Scenario B result
+scenario_b = scenario_summary.set_index("Scenario").loc["B"]
+
+assert int(scenario_b["Host accounts"]) == 5161
+assert int(scenario_b["Entire-home listings managed"]) == 32180
+```
+
+```{python}
+#| fig-pos: H
+#| label: fig-q2-scenarios
+#| fig-cap: "Sensitivity to professional-host definitions across three scenarios. Source: September 2026 London Airbnb listings; authors' calculations."
+#| echo: false
+#| warning: false
+
+fig, axes = plt.subplots(1, 2, figsize=(7.2, 3.8))
+
+
+colors = ["#9CB8C9", "#237AA5", "#9CB8C9"]
+
+bars1 = axes[0].bar(
+    scenario_summary["Scenario"],
+    scenario_summary["Host accounts"],
+    color=colors,
+    width=0.58
+)
+
+axes[0].set_title("(a) Qualifying host accounts")
+axes[0].set_ylabel("Host accounts")
+axes[0].set_ylim(0, scenario_summary["Host accounts"].max() * 1.20)
+
+bars2 = axes[1].bar(
+    scenario_summary["Scenario"],
+    scenario_summary["Share of entire-home listings (%)"],
+    color=colors,
+    width=0.58
+)
+
+axes[1].set_title("(b) Entire-home coverage")
+axes[1].set_ylabel("Share of entire-home listings (%)")
+axes[1].set_ylim(0, 70)
+
+for bar, value in zip(bars1, scenario_summary["Host accounts"]):
+    axes[0].annotate(
+        f"{value:,}",
+        (bar.get_x() + bar.get_width() / 2, bar.get_height()),
+        xytext=(0, 5),
+        textcoords="offset points",
+        ha="center",
+        fontsize=9
+    )
+
+for bar, value in zip(
+    bars2, scenario_summary["Share of entire-home listings (%)"]
+):
+    axes[1].annotate(
+        f"{value:.1f}%",
+        (bar.get_x() + bar.get_width() / 2, bar.get_height()),
+        xytext=(0, 5),
+        textcoords="offset points",
+        ha="center",
+        fontsize=9
+    )
+
+for ax in axes:
+    ax.grid(axis="y", alpha=0.15)
+    ax.set_axisbelow(True)
+
+plt.tight_layout(rect=[0, 0, 1, 0.94])
+plt.show()
+```
+
+
+```{python}
+#| fig-pos: H
+#| label: fig-q2-portfolios
+#| fig-cap: "Distribution of host accounts and Airbnb listing shares by portfolio size. Source: September 2026 London Airbnb listings; authors' calculations."
+#| echo: false
+#| warning: false
+
+# Group host accounts by portfolio size
+bins = [0, 1, 2, 4, 9, float("inf")]
+labels = ["1", "2", "3–4", "5–9", "10+"]
+
+hosts["portfolio_group"] = pd.cut(
+    hosts["total_listings"],
+    bins=bins,
+    labels=labels
+)
+
+portfolio_summary = (
+    hosts.groupby("portfolio_group", observed=True)
+    .agg(
+        host_accounts=("host_id", "count"),
+        listings_managed=("total_listings", "sum")
+    )
+    .reindex(labels, fill_value=0)
+)
+
+portfolio_summary["host_share"] = (
+    portfolio_summary["host_accounts"]
+    / portfolio_summary["host_accounts"].sum() * 100
+)
+
+portfolio_summary["listing_share"] = (
+    portfolio_summary["listings_managed"]
+    / portfolio_summary["listings_managed"].sum() * 100
+)
+
+# Draw the comparison
+x = np.arange(len(labels))
+width = 0.34
+
+fig, ax = plt.subplots(figsize=(7.2, 3.8))
+
+
+bars1 = ax.bar(
+    x - width / 2,
+    portfolio_summary["host_share"],
+    width,
+    label="Host accounts",
+    color="#9CB8C9"
+)
+
+bars2 = ax.bar(
+    x + width / 2,
+    portfolio_summary["listing_share"],
+    width,
+    label="Listings managed",
+    color="#237AA5"
+)
+
+for bars in [bars1, bars2]:
+    for bar in bars:
+        ax.annotate(
+            f"{bar.get_height():.1f}%",
+            (bar.get_x() + bar.get_width() / 2, bar.get_height()),
+            xytext=(0, 4),
+            textcoords="offset points",
+            ha="center",
+            fontsize=8
+        )
+
+ax.set_xticks(x)
+ax.set_xticklabels(labels)
+ax.set_xlabel("Listings per host account")
+ax.set_ylabel("Share (%)")
+ax.set_ylim(0, 95)
+ax.set_title("Airbnb portfolio size and market concentration")
+ax.legend(frameon=False)
+ax.grid(axis="y", alpha=0.15)
+ax.set_axisbelow(True)
+
+plt.tight_layout(rect=[0, 0, 1, 0.94])
+plt.show()
+```
+
+@fig-q2-scenarios identifies **10,384 accounts under A**, **5,161 under B** and **2,765 under C**. This range reflects definitions, not a statistical confidence interval.
+
+@fig-q2-portfolios illustrates the concentration of Airbnb listings across host portfolios. Although 79.8% of host accounts manage only one listing, accounts with ten or more listings manage 24.6% of all listings, despite representing just 1.7% of host accounts.
+
+B accounts manage **32,180 entire-home advertisements (52.7%)**, excluding accounts qualifying solely through private-room portfolios.
+
+The definition has a practical trade-off: A can include several room advertisements within one dwelling, while C excludes accounts with exactly two entire-home advertisements. B is the residential-focused working proxy, not a count of verified landlords or distinct properties. 'Professional landlord' is also a political label: accounts may be management companies, so the data describe operators, not owners. Q3 tests its coverage rather than assuming it captures every relevant operator.
+
+
+ 
+\FloatBarrier
+
+### 3. How many properties would be affected by the opposition's proposal?
+
+```{python}
+#| include: false
+
+# Set up folders for Q3 outputs
+SECTION_DIR = ASSET_ROOT / "q3"
+FIGURE_DIR = SECTION_DIR / "figures"
+TABLE_DIR = SECTION_DIR / "tables"
+
+for folder in (FIGURE_DIR, TABLE_DIR):
+    folder.mkdir(parents=True, exist_ok=True)
+
+# Load only the additional fields required by Q3
+q3_fields = pd.read_csv(
+    listing_path,
+    usecols=["id", "estimated_occupancy_l365d", "license"],
+    dtype={"id": "string", "license": "string"},
+    low_memory=False
+)
+
+assert q3_fields["id"].is_unique
+assert set(q3_fields["id"]) == set(q2_listings["id"])
+
+# Reuse the London listings and host classifications from Q2
+q3_listings = q2_listings.merge(
+    q3_fields,
+    on="id",
+    how="left",
+    validate="one_to_one"
+)
+
+q3_listings["estimated_occupancy_l365d"] = pd.to_numeric(
+    q3_listings["estimated_occupancy_l365d"],
+    errors="raise"
+)
+
+q3_listings = q3_listings.merge(
+    hosts[["host_id", "scenario_a", "scenario_b", "scenario_c"]],
+    on="host_id",
+    how="left",
+    validate="many_to_one"
+)
+
+for column in ["scenario_a", "scenario_b", "scenario_c"]:
+    q3_listings[column] = (
+        q3_listings[column].fillna(False).astype(bool)
+    )
+
+q3_listings["is_previous_scrape"] = (
+    q3_listings["source"].str.strip().str.casefold()
+    .eq("previous scrape").fillna(False).astype(bool)
+)
+
+# Reuse the official borough codes from Q1
+q3_borough_lookup = borough_boundaries[
+    ["borough_code", "boundary_name"]
+].copy()
+
+q3_borough_lookup["name_key"] = borough_name_key(
+    q3_borough_lookup["boundary_name"]
+)
+
+q3_listings["name_key"] = borough_name_key(
+    q3_listings["neighbourhood_cleansed"]
+)
+
+q3_listings = q3_listings.merge(
+    q3_borough_lookup,
+    on="name_key",
+    how="left",
+    validate="many_to_one"
+)
+
+# Reuse the official dwelling stock denominator
+london_dwellings = int(
+    dwelling_stock["dwellings_2025"].sum()
+)
+
+# Validate consistency with earlier analysis
+assert len(q3_listings) == 91954
+assert q3_listings["id"].is_unique
+assert q3_listings["borough_code"].notna().all()
+assert int(q3_listings["scenario_b"].sum()) == 35595
+assert london_dwellings == 3854594
+```
+
+```{python}
+#| include: false
+
+entire = q3_listings["room_type"].eq("Entire home/apt")
+current = ~q3_listings["is_previous_scrape"]
+active = q3_listings["number_of_reviews_ltm"].fillna(0).gt(0)
+over_limit = q3_listings["estimated_occupancy_l365d"].gt(NIGHTS_LIMIT).fillna(False)
+
+LAYERS = {
+    "All listing types": pd.Series(True, index=q3_listings.index),
+    "Entire homes": entire,
+    "Excluding previous scrape": entire & current,
+    "Active entire homes": entire & current & active,
+    "Estimated >90 nights": entire & current & active & over_limit
+}
+
+CORE_LAYER = "Active entire homes"
+
+GROUPS = {
+    "A": q3_listings["scenario_a"],
+    "B": q3_listings["scenario_b"],
+    "C": q3_listings["scenario_c"],
+    "All hosts": pd.Series(True, index=q3_listings.index)
+}
+
+records = []
+
+for group, in_group in GROUPS.items():
+    for layer, mask in LAYERS.items():
+        selected = in_group & mask
+        records.append({
+            "Group": group,
+            "Layer": layer,
+            "Listings": int(selected.sum()),
+            "Host accounts": q3_listings.loc[selected, "host_id"].nunique(),
+            "% of London dwellings": selected.sum() / london_dwellings * 100
+        })
+
+funnel = pd.DataFrame(records)
+
+for group in GROUPS:
+    counts = funnel.loc[funnel["Group"].eq(group), "Listings"].to_numpy()
+    assert (np.diff(counts) <= 0).all()
+
+primary = (
+    funnel.loc[funnel["Group"].eq(PRIMARY_SCENARIO)]
+    .set_index("Layer")
+    .reindex(LAYERS.keys())
+)
+
+assert primary["Listings"].tolist() == [35595, 32180, 25967, 18117, 7749]
+
+funnel.to_csv(TABLE_DIR / "funnel_all_groups.csv", index=False)
+```
+
+We treat a listing as active if reviewed in the past 12 months, covering a seasonal cycle. Occupancy is estimated from reviews using assumed review rates and stay lengths over a rolling year, so it cannot test compliance with the 90-night rule [@insideairbnb_assumptions; @wang2024measurement; @gla_shortlets].
+
+Under Scenario B, 35,595 listings potentially fall within the registration scope, including 32,180 entire homes. As @fig-q3-funnel shows, excluding carried-over listings and requiring at least one review in the preceding 12 months produces a core estimate of **18,117 listings**, equivalent to 0.47% of London's dwelling stock. Alternative host definitions yield 15,737–18,874 listings.
+
+Within the core sample, 7,749 listings exceed 90 estimated booked nights. These figures count advertisements, not verified properties or tax liabilities.
+
+```{python}
+#| fig-pos: H
+#| label: fig-q3-funnel
+#| fig-cap: "Cumulative screening of potentially affected Airbnb listings under Scenario B. Error bars show the range across Scenarios C and A. Source: September 2026 London Airbnb listings; authors' calculations."
+#| echo: false
+#| warning: false
+#| out-width: "100%"
+
+fig, ax = plt.subplots(figsize=(7.5, 3.8))
+
+values = primary["Listings"].to_numpy()
+
+low = (
+    funnel.loc[funnel["Group"].eq("C")]
+    .set_index("Layer")
+    .reindex(LAYERS.keys())["Listings"].to_numpy()
+)
+
+high = (
+    funnel.loc[funnel["Group"].eq("A")]
+    .set_index("Layer")
+    .reindex(LAYERS.keys())["Listings"].to_numpy()
+)
+
+y = np.arange(len(LAYERS))[::-1]
+
+colors = [
+    "#237AA5" if layer == CORE_LAYER else "#9CB8C9"
+    for layer in LAYERS
+]
+
+ax.barh(y, values, color=colors, height=0.58)
+
+ax.errorbar(
+    values, y,
+    xerr=[values - low, high - values],
+    fmt="none", ecolor="#333333",
+    capsize=3, linewidth=1
+)
+
+for position, value in zip(y, values):
+    ax.text(
+        value / 2, position, f"{value:,}",
+        ha="center", va="center",
+        fontsize=10, color="white"
+    )
+
+ax.set_yticks(y, list(LAYERS.keys()))
+ax.set_xlabel("Number of listings")
+ax.set_xlim(0, high.max() * 1.1)
+ax.grid(axis="x", alpha=0.15)
+ax.set_axisbelow(True)
+
+fig.tight_layout()
+save_figure(fig, "q3_screening_funnel.png")
+plt.show()
+```
+
+```{python}
+#| include: false
+
+core = LAYERS[CORE_LAYER]
+higher_frequency = LAYERS["Estimated >90 nights"]
+
+core_b = core & q3_listings["scenario_b"]
+
+# Policy coverage by letting intensity
+coverage_rows = []
+
+for label, mask in [
+    ("Active entire homes", core),
+    ("Estimated >90 nights", higher_frequency)
+]:
+    total = int(mask.sum())
+    caught = int((mask & q3_listings["scenario_b"]).sum())
+
+    coverage_rows.append({
+        "Group": label,
+        "Total": total,
+        "Covered": caught,
+        "Not covered": total - caught,
+        "Coverage (%)": caught / total * 100
+    })
+
+coverage = pd.DataFrame(coverage_rows).set_index("Group")
+
+# Calendar-and-estimated-activity screen
+calendar_activity_screen = (
+    q3_listings["availability_365"].ge(BUSINESS_RATES_AVAILABLE)
+    & q3_listings["estimated_occupancy_l365d"].ge(BUSINESS_RATES_LET)
+).fillna(False)
+
+screen_count = int((core_b & calendar_activity_screen).sum())
+screen_pct = screen_count / int(core_b.sum()) * 100
+
+assert round(screen_pct, 1) == 37.3
+
+coverage.to_csv(TABLE_DIR / "proposal_coverage.csv")
+
+# Spatial concentration
+q3_borough = (
+    q3_listings.loc[core_b]
+    .groupby("borough_code")["id"]
+    .nunique()
+    .rename("affected_core")
+    .reset_index()
+)
+
+q3_borough = dwelling_stock.merge(
+    q3_borough,
+    on="borough_code",
+    how="left",
+    validate="one_to_one"
+)
+
+q3_borough["affected_core"] = (
+    q3_borough["affected_core"].fillna(0)
+)
+
+q3_borough["per_1000_dwellings"] = (
+    q3_borough["affected_core"]
+    / q3_borough["dwellings_2025"] * 1000
+)
+
+assert q3_borough["affected_core"].sum() == int(core_b.sum())
+
+q3_borough.to_csv(
+    TABLE_DIR / "affected_by_borough.csv",
+    index=False
+)
+
+CITY_BASE_URL = "https://raw.githubusercontent.com/lxr1219/FSDS_GroupWork/99af0491d06f40872be28c3668ade1cde25d7846/city_comparison/city_data"
+
+CITY_FILES = {"London": "london", "Paris": "paris", "Amsterdam": "amsterdam", "Dublin": "dublin", "Berlin": "berlin",
+              "Lisbon": "lisbon", "San Francisco": "san-francisco", "New York City": "new-york-city"}
+CITY_DWELLINGS = {  # Published stock estimates for the selected administrative areas
+    "London": (london_dwellings, "MHCLG Live Table 125, 31 Mar 2025"),
+    "Paris": (1_399_122, "INSEE, Recensement 2022 (LOG T1)"),
+    "Amsterdam": (486_769, "CBS, woningvoorraad 1 Jan 2025"),
+    "Dublin": (565_321, "CSO, Census 2022 housing stock (County Dublin)"),
+    "Berlin": (2_069_432, "Amt für Statistik Berlin-Brandenburg, end 2025"),
+    "Lisbon": (319_640, "INE Census 2021, conventional family dwellings, Lisboa municipality, reported by Lisbon Municipality"),
+    "San Francisco": (421_342, "US Census Bureau estimate, 1 Jul 2025"),
+    "New York City": (3_705_000, "NYC Housing and Vacancy Survey 2023 (published survey estimate)"),
+}
+CITY_DWELLING_SOURCES = {'London': {'url': 'https://www.gov.uk/government/statistical-data-sets/live-tables-on-dwelling-stock-including-vacants', 'period': '31 March 2025', 'area': 'Greater London, 33 local authority areas', 'locator': 'Table 125, LT_125_unrounded; sum of E09000001–E09000033'}, 'Paris': {'url': 'https://www.insee.fr/fr/statistiques/8581193?geo=COM-75056', 'period': '2022 Census', 'area': 'Paris commune (75056)', 'locator': 'LOG T1, Ensemble, 2022'}, 'Amsterdam': {'url': 'https://www.cbs.nl/nl-nl/cijfers/detail/82900NED', 'period': '1 January 2025', 'area': 'Amsterdam municipality, including Weesp in the current boundary', 'locator': 'Total dwelling stock, total occupation status, Amsterdam, 2025'}, 'Dublin': {'url': 'https://www.cso.ie/en/csolatestnews/pressreleases/2023pressreleases/pressstatementcensus2022resultsprofile2-housinginirelanddublin/', 'period': 'Census 2022', 'area': 'County Dublin', 'locator': 'Housing stock, 565,321; four Dublin local authorities together'}, 'Berlin': {'url': 'https://www.statistik-berlin-brandenburg.de/f-i-1-j/', 'period': '31 December 2025', 'area': 'Berlin city-state', 'locator': 'Wohnungsbestand, Berlin, 2025'}, 'Lisbon': {'url': 'https://gisserver.ine.pt/arcgis/rest/services/BGRI2021/BGRI/FeatureServer/0', 'period': 'Census 2021', 'area': 'Lisboa municipality (DTMN21=1106)', 'locator': 'Conventional family dwellings; two dwelling components summed in Q1'}, 'San Francisco': {'url': 'https://www.census.gov/quickfacts/fact/table/sanfranciscocountycalifornia/HSG010225', 'period': '1 July 2025 (V2025)', 'area': 'San Francisco County, coterminous city/county', 'locator': 'Housing Units, July 1, 2025'}, 'New York City': {'url': 'https://www.nyc.gov/assets/hpd/downloads/pdfs/about/2023-nychvs-selected-initial-findings.pdf', 'period': '2023 Housing and Vacancy Survey', 'area': 'New York City, five boroughs', 'locator': 'Selected Initial Findings, total housing units, 3,705,000 (published survey estimate)'}}
+
+AREA_FILTER = {"Lisbon": "Lisboa"}
+CITY_COLUMNS = ["id", "host_id", "room_type", "source", "number_of_reviews_ltm", "neighbourhood_group_cleansed"]
+
+city_rows = []
+
+for city, stem in CITY_FILES.items():
+    filename = f"{stem}-listings.gz"
+    city_path = fetch_file(f"{CITY_BASE_URL}/{filename}", filename)
+
+    frame = pd.read_csv(
+        city_path,
+        usecols=CITY_COLUMNS,
+        low_memory=False,
+        dtype={
+            "id": "string",
+            "host_id": "string",
+            "source": "string"
+        }
+    )
+
+    # 1. Select the geographic area first
+    in_area = (
+        frame["neighbourhood_group_cleansed"]
+        .eq(AREA_FILTER[city])
+        .fillna(False)
+        .astype(bool)
+        if city in AREA_FILTER
+        else pd.Series(True, index=frame.index)
+    )
+
+    # 2. Identify entire-home listings
+    is_entire = frame["room_type"].eq("Entire home/apt")
+
+    # 3. Calculate Scenario B within the selected area
+    host_entire = (
+        frame.loc[
+            in_area & is_entire & frame["host_id"].notna()
+        ]
+        .groupby("host_id")["id"]
+        .nunique()
+    )
+
+    professional = (
+        frame["host_id"]
+        .map(host_entire.ge(2))
+        .fillna(False)
+        .astype(bool)
+    )
+
+    # 4. Apply the original activity filter
+    is_current = (
+        ~frame["source"]
+        .str.strip()
+        .str.casefold()
+        .eq("previous scrape")
+        .fillna(False)
+        .astype(bool)
+    )
+
+    is_active = (
+        is_current
+        & pd.to_numeric(
+            frame["number_of_reviews_ltm"],
+            errors="coerce"
+        ).fillna(0).gt(0)
+    )
+
+    # 5. Calculate policy coverage indicators
+    dwellings, source_note = CITY_DWELLINGS[city]
+
+    core_count = int(
+        (in_area & is_entire & professional & is_active).sum()
+    )
+
+    city_rows.append({
+        "City": city,
+        "Active professional entire homes": core_count,
+        "Entire homes": int((in_area & is_entire).sum()),
+        "Dwellings": dwellings,
+        "Core per 1,000 dwellings": core_count / dwellings * 1000,
+        "Entire homes per 1,000 dwellings":
+            (in_area & is_entire).sum() / dwellings * 1000,
+        "Dwelling source": source_note,
+        "Dwelling source URL": CITY_DWELLING_SOURCES[city]["url"],
+        "Dwelling reference period": CITY_DWELLING_SOURCES[city]["period"],
+        "Selected administrative area": CITY_DWELLING_SOURCES[city]["area"],
+        "Source table or field": CITY_DWELLING_SOURCES[city]["locator"]
+    })
+
+city_context = pd.DataFrame(city_rows).set_index("City")
+assert city_context["Dwellings"].gt(0).all()
+assert len(city_context) == 8 and city_context.index.is_unique
+
+assert (
+    city_context.loc["London", "Active professional entire homes"]
+    == int(core_b.sum())
+), "London must match the Q3 core estimate"
+
+city_context.to_csv(
+    TABLE_DIR / "city_context_per_1000_dwellings.csv"
+)
+
+core_rates = city_context["Core per 1,000 dwellings"]
+assert int(core_rates.rank(ascending=False).loc["London"]) == 3
+assert round(core_rates.loc["Lisbon"],1) == 23.8
+assert round(core_rates.loc["Paris"],1) == 8.9
+assert round(q3_borough.loc[q3_borough["borough_code"].eq("E09000001"),"per_1000_dwellings"].iloc[0],1) == 31.3
+assert int(city_context.loc["Lisbon", "Active professional entire homes"]) == 7617
+```
+
+```{python}
+#| fig-pos: H
+#| label: fig-q3-coverage
+#| fig-cap: "Coverage of recently reviewed entire-home listings under Scenario B. Source: September 2026 London Airbnb listings; authors' calculations."
+#| echo: false
+#| warning: false
+#| out-width: "100%"
+
+fig, ax = plt.subplots(figsize=(7.5, 2.8))
+
+y = np.arange(len(coverage))[::-1]
+
+covered = coverage["Coverage (%)"].to_numpy()
+missed = 100 - covered
+
+ax.barh(
+    y, covered,
+    color="#237AA5", height=0.55,
+    label="Scenario B"
+)
+
+ax.barh(
+    y, missed, left=covered,
+    color="#B8BEC6", height=0.55,
+    label="Other hosts"
+)
+
+for position, c, m in zip(y, covered, missed):
+    ax.text(
+        c / 2, position, f"{c:.1f}%",
+        ha="center", va="center", color="white"
+    )
+    ax.text(
+        c + m / 2, position, f"{m:.1f}%",
+        ha="center", va="center", color="#222222"
+    )
+
+ax.set_yticks(y, coverage.index)
+ax.set_xlim(0, 100)
+ax.set_xlabel("Share of listings (%)")
+ax.legend(
+    loc="upper center",
+    bbox_to_anchor=(0.5, -0.25),
+    ncol=2, frameon=False
+)
+
+fig.tight_layout()
+save_figure(fig, "q3_policy_coverage.png")
+plt.show()
+```
+
+As @fig-q3-coverage shows, Scenario B misses 29.2% of recently reviewed entire-home listings exceeding 90 estimated booked nights. Portfolio size alone therefore provides incomplete coverage of higher-frequency letting.
+
+Within the core sample, 37.3% meet both future-calendar availability (≥140 days) and estimated past-year occupancy (≥70 nights) thresholds. Future unbooked availability cannot verify historical commercial availability or actual letting; official criteria also concern stays of 28 nights or less. This overlap does not establish tax status [@govuk_businessrates].
+
+Spatially, the City of London reaches 31.3 qualifying advertisements per 1,000 dwellings, against 4.7 across Greater London. Recalculating the same screen within each city's selected area places London third, below Lisbon municipality (23.8) and Paris (8.9). The code exports counts, denominators, reference periods and source URLs. Administrative coverage and stock years (2021–2025) differ, so the ranking is indicative [@insee2022paris; @cbs2025amsterdam; @cso2022dublin; @berlin2025stock; @ine_bgri2021; @census2025sf; @nychvs2023].
+
+Q1's activity share and Q3's housing-stock ratio answer different questions; neither cancels the other. Local intensity and account concentration challenge any inference that a modest citywide ratio makes the issue unimportant. Neither estimates distinct homes that would return to residential use.
+
+\FloatBarrier
+
+### 4. What are the likely pros and cons of the opposition's proposal (for the Mayor, for residents, and for the city)?
+**For the Mayor.** Registration could demonstrate responsiveness to housing concerns and strengthen regulatory oversight. However, adopting the opposition's proposal risks conceding previous regulatory weaknesses, while rejecting it could appear to favour commercial operators. The political benefits depend on effective implementation.
+
+**For residents.** Some properties might return to long-term renting if short letting became less attractive. Barcelona provides evidence for a housing-cost mechanism, not an estimate of this proposal's effect in London [@garcialopez2020airbnb]. Occasional hosts could lose supplementary income. Q2 shows different portfolio sizes, but cannot establish which operators could absorb additional costs or who would benefit from any housing released.
+
+**For the city.** A register could link advertisements to identifiable properties and operators, improving the information available for checks. Verification and administration would require resources. Existing business-rates arrangements complicate a Council Tax surcharge: Q3's 37.3% platform-screen overlap cannot identify its tax base or expected revenue [@govuk_businessrates]. These are implementation questions to resolve before promising financial or housing gains.
+
+**Who gains and who loses.** Renters could benefit if suitable homes return to long-term letting, particularly where short lets are concentrated. Operators would face compliance costs and might divide portfolios across accounts; occasional hosts could face disproportionate paperwork. These are potential responses, not measured outcomes. Gentrification research supports examining distributional pressures [@wachsmuth2018airbnb].
+
+**Data justice.** A register holds personal data: collect only what enforcement needs, restrict sharing, publish aggregates, and verify flagged listings before acting.
+
+**Recommendation.** The Mayor can contest a blanket citywide diagnosis while supporting proportionate registration. Q3 gives two specific design issues: B leaves 29.2% of screened higher-frequency advertisements outside its scope, and platform data do not establish tax status. Eligibility, property identification and data protection should therefore be settled before adopting the surcharge, aligned with the planned national register [@dcms2024registration]. High local advertisement intensity can guide initial checks, without being treated as proof of wrongdoing.
+
+\FloatBarrier
+
+### 5. Can the story be reframed as a positive one about social mobility or housing opportunity?
+
+The debate can be reframed around fair housing access and legitimate income opportunities. London research links housing to inequality [@travers2016housing], but hosting benefits and costs cannot simply be assigned to owners and renters: the dataset does not establish ownership or household income.
+
+Registration offers a specific first step: establishing who operates which properties before wider restrictions are considered. Portfolio and spatial evidence can inform that scrutiny while recognising occasional hosting income. It cannot demonstrate improved employment, education or mobility. Property-level and household-outcome evidence, tracked over time, would be needed to test whether intervention restores housing or changes opportunities. The positive narrative remains a policy ambition, not a demonstrated outcome.
+
+\FloatBarrier
+
+## References
