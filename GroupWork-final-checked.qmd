@@ -19,9 +19,9 @@ format:
         \addtokomafont{disposition}{\rmfamily}
         \usepackage{placeins}
         \usepackage{float}
-    mainfont: Spectral
-    sansfont: "Roboto Flex"
-    monofont: "Liberation Mono"
+    mainfont: "Times New Roman"
+    sansfont: "Arial"
+    monofont: "Menlo"
     papersize: a4
     geometry:
       - top=25mm
@@ -53,6 +53,9 @@ We, vitality, pledge our honour that the work presented in this assessment is ou
 Date: 2026.12.10
 
 Student Numbers: 26051619 26212850 26148288 26171003 26143653
+
+## Declaration of Generative AI Use
+ChatGPT was used to help debug and make minor corrections to parts of the Python code, including identifying syntax errors, resolving execution issues and improving reproducibility. Group members reviewed and tested all suggested changes and retained responsibility for the final analysis and conclusions.
 
 {{< pagebreak >}}
 
